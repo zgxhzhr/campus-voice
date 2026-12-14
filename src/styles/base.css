@@ -1,0 +1,270 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p,
+figure {
+  margin: 0;
+}
+
+a {
+  color: var(--indigo);
+  text-decoration: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--indigo) 35%, transparent);
+}
+
+a:hover {
+  border-bottom-color: var(--indigo);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+/* 焦点：全站统一，键盘可见 */
+:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--indigo) 18%, transparent);
+}
+
+/* 排版 */
+.display {
+  font-family: var(--font-display);
+  font-size: var(--fs-display);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.title {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.lede {
+  color: var(--ink-soft);
+  max-width: 34em;
+}
+
+.meta {
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.faint {
+  font-size: var(--fs-xs);
+  color: var(--ink-faint);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 结构：结构用线 */
+.rule {
+  height: 1px;
+  background: var(--rule);
+  border: 0;
+  margin: 0;
+}
+
+.rule-strong {
+  height: 1px;
+  background: var(--rule-strong);
+  border: 0;
+  margin: 0;
+}
+
+/* 按钮 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: 44px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-body);
+  transition: background var(--dur) ease-out, border-color var(--dur) ease-out;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.btn:disabled {
+  color: var(--ink-faint);
+  border-color: var(--rule);
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper-raised);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #24313c;
+  border-color: #24313c;
+}
+
+.btn-primary:disabled {
+  background: #a8b0b5;
+  border-color: #a8b0b5;
+  color: #f2f3ef;
+}
+
+.btn-danger {
+  color: var(--seal);
+  border-color: color-mix(in srgb, var(--seal) 45%, transparent);
+}
+
+.btn-danger:hover:not(:disabled) {
+  border-color: var(--seal);
+  background: color-mix(in srgb, var(--seal) 6%, transparent);
+}
+
+.btn-block {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+}
+
+/* 表单 */
+.field {
+  display: block;
+  margin-bottom: var(--sp-5);
+}
+
+.field-label {
+  display: block;
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
+}
+
+.input,
+.textarea {
+  display: block;
+  width: 100%;
+  padding: 11px var(--sp-3);
+  background: var(--paper-raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  transition: border-color var(--dur) ease-out;
+}
+
+.input:hover,
+.textarea:hover {
+  border-color: var(--rule-strong);
+}
+
+.input:focus,
+.textarea:focus {
+  border-color: var(--indigo);
+  outline: 2px solid color-mix(in srgb, var(--indigo) 25%, transparent);
+  outline-offset: 0;
+}
+
+.textarea {
+  min-height: 148px;
+  resize: vertical;
+  line-height: 1.75;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--ink-faint);
+}
+
+.field-error {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-sm);
+  color: var(--seal);
+}
+
+.counter {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--ink-faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 布局工具 */
+.stack > * + * {
+  margin-top: var(--sp-4);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* 入场：整页只做一次 */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.enter {
+  animation: rise 200ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

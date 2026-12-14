@@ -1,0 +1,52 @@
+:root {
+  /* 颜色：纸与墨 */
+  --paper: #f2f3ef;
+  --paper-raised: #fafaf7;
+  --ink: #17202a;
+  --ink-soft: #5c6a73;
+  --ink-faint: #8c979d;
+  --rule: #d6d9d2;
+  --rule-strong: #b9bfb6;
+
+  /* 语义色（只编码状态） */
+  --indigo: #2b4a6f;
+  --indigo-deep: #1e3550;
+  --seal: #b23a2e;
+  --amber: #9a6b1f;
+  --moss: #3f6b50;
+  --stamp-neutral: #6c7780;
+
+  /* 字体 */
+  --font-ui: -apple-system, "PingFang SC", "MiSans", "Microsoft YaHei",
+    "Noto Sans SC", system-ui, sans-serif;
+  --font-display: "Songti SC", "SimSun", "Noto Serif SC", serif;
+
+  /* 字号 */
+  --fs-display: 34px;
+  --fs-title: 22px;
+  --fs-body: 15px;
+  --fs-sm: 13px;
+  --fs-xs: 12px;
+
+  /* 间距 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+  --sp-7: 48px;
+  --sp-8: 72px;
+
+  --radius: 2px;
+  --dur: 120ms;
+
+  /* Element Plus 对齐本项目 */
+  --el-color-primary: #2b4a6f;
+  --el-border-radius-base: 2px;
+  --el-font-family: var(--font-ui);
+  --el-text-color-primary: #17202a;
+  --el-text-color-regular: #5c6a73;
+  --el-border-color: #d6d9d2;
+  --el-fill-color-blank: #fafaf7;
+}
