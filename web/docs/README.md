@@ -13,7 +13,7 @@
 
 ## 两条硬约束
 
-- **不动后端代码**。前端只是 `campus-voice-server` 仓库的 `web/` 目录，
+- **不动后端代码**。前端只是 `campus-voice` 仓库的 `web/` 目录，
   但分工不变：不直接改 `../src/`，需要后端配合的地方写进
   [03_给后端的接口问题清单.md](03_给后端的接口问题清单.md)。
 - **改契约只改一层**。所有请求路径与类型集中在 `src/api/`，视图层不出现硬编码 URL。
@@ -29,11 +29,11 @@
 
 ## 仓库状态
 
-**已合并为单仓库**。本目录是 `campus-voice-server` 仓库的 `web/`，前端历史以 subtree merge 并入，
+**已合并为单仓库**。本目录是 `campus-voice` 仓库的 `web/`，前端历史以 subtree merge 并入，
 是真实祖先提交（`git log` 可查到 `76c5fd7` 起的全部前端提交）。
 
 ```
-campus-voice-server/
+campus-voice/
 ├── src/      # Spring Boot 服务端
 ├── docs/     # 系统设计文档（01~08、99）
 └── web/      # 前端（本目录）

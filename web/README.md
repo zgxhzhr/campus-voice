@@ -2,7 +2,7 @@
 
 > 30 秒说清楚，留下邮箱就能收到回音。
 
-学生端与管理端的前端实现。本目录是 `campus-voice-server` 仓库的 `web/`：
+学生端与管理端的前端实现。本目录是 `campus-voice` 仓库的 `web/`：
 后端代码在同仓 `../src/`，系统设计文档在 `../docs/`。
 
 > **开发分工不变**：前端不直接改后端代码，需要后端配合的地方写进
@@ -30,7 +30,7 @@
 ## 快速开始
 
 ```bash
-cd web             # 在 campus-voice-server 仓库根目录下
+cd web             # 在 campus-voice 仓库根目录下
 npm install
 npm run dev        # http://localhost:5173
 ```

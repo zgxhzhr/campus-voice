@@ -83,7 +83,7 @@
 ### 1.2 模块结构
 
 ```
-campus-voice-server/
+campus-voice/
 ├── src/main/java/com/campusvoice/
 │   ├── CampusVoiceServerApplication.java # 启动类
 │   ├── config/                            # 配置类

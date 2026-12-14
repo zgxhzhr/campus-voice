@@ -15,7 +15,7 @@
 ## 仓库结构
 
 ```
-campus-voice-server/
+campus-voice/
 ├── src/          # Spring Boot 服务端
 ├── docs/         # 系统设计文档（01~08、99）
 └── web/          # Vue 3 前端（学生端 + 管理端）
@@ -152,8 +152,8 @@ AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大�
 
 ```bash
 # 克隆
-git clone https://github.com/zgxhzhr/campus-voice-server.git
-cd campus-voice-server
+git clone https://github.com/zgxhzhr/campus-voice.git
+cd campus-voice
 
 # 打包
 ./gradlew build          # Windows: gradlew.bat build
@@ -181,7 +181,7 @@ cd campus-voice-server
 ## 目录结构（目标形态）
 
 ```
-campus-voice-server/
+campus-voice/
 ├── src/main/java/com/campusvoice/
 │   ├── CampusVoiceServerApplication.java   # 启动类
 │   ├── config/          # Security / CORS / AI 供应商 / MinIO
