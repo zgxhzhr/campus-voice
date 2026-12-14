@@ -2,13 +2,13 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminApi } from '@/api'
-import type { Emotion, FeedbackCategory, FeedbackDetail } from '@/api/types'
+import type { Emotion, Feedback, FeedbackReply, SimilarItem } from '@/api/types'
 import {
-  CATEGORY_LABEL,
-  CATEGORY_OPTIONS,
-  EMOTION_LABEL,
   EMOTION_OPTIONS,
+  TAG_OPTIONS,
+  emotionName,
   formatTime,
+  tagName,
 } from '@/api/labels'
 import StampBadge from '@/components/StampBadge.vue'
 import FieldRow from '@/components/FieldRow.vue'
@@ -16,7 +16,9 @@ import InlineNotice from '@/components/InlineNotice.vue'
 
 const route = useRoute()
 
-const detail = ref<FeedbackDetail | null>(null)
+const detail = ref<Feedback | null>(null)
+const replies = ref<FeedbackReply[]>([])
+const similar = ref<SimilarItem[]>([])
 const loading = ref(false)
 const error = ref('')
 const actionError = ref('')
@@ -43,7 +45,15 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    detail.value = await adminApi.detail(id.value)
+    const key = id.value
+    const [item, replyList, similarList] = await Promise.all([
+      adminApi.detail(key),
+      adminApi.replies(key),
+      adminApi.similar(key),
+    ])
+    detail.value = item
+    replies.value = replyList
+    similar.value = similarList
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
     detail.value = null
@@ -66,52 +76,58 @@ async function run(fn: () => Promise<unknown>) {
   }
 }
 
-function changeCategory(value: string) {
-  if (!detail.value) return
-  void run(() => adminApi.updateTag(detail.value!.id, value as FeedbackCategory))
+function changeTag(value: string) {
+  const target = detail.value
+  if (!target) return
+  void run(() => adminApi.updateTag(target.id, Number(value)))
 }
 
 function changeEmotion(value: string) {
-  if (!detail.value) return
-  void run(() => adminApi.updateEmotion(detail.value!.id, value as Emotion))
+  const target = detail.value
+  if (!target) return
+  void run(() => adminApi.updateEmotion(target.id, value as Emotion))
 }
 
 function accept() {
-  if (!detail.value) return
-  void run(() => adminApi.updateStatus(detail.value!.id, 'HANDLING', '管理员受理'))
+  const target = detail.value
+  if (!target) return
+  void run(() => adminApi.updateStatus(target.id, 'HANDLING', '管理员受理'))
 }
 
 function archive() {
-  if (!detail.value) return
-  void run(() => adminApi.updateStatus(detail.value!.id, 'CLOSED', '确认解决'))
+  const target = detail.value
+  if (!target) return
+  void run(() => adminApi.updateStatus(target.id, 'CLOSED', '确认解决'))
 }
 
 function reject() {
-  if (!detail.value) return
+  const target = detail.value
+  if (!target) return
   if (!rejectReason.value.trim()) {
     actionError.value = '下架需要填写原因。'
     return
   }
   const reason = rejectReason.value.trim()
   void run(async () => {
-    await adminApi.reject(detail.value!.id, reason)
+    await adminApi.reject(target.id, reason)
     rejectOpen.value = false
     rejectReason.value = ''
   })
 }
 
 function mergeSimilar() {
-  if (!detail.value || detail.value.similar.length === 0) return
   const target = detail.value
-  void run(() => adminApi.merge(target.id, target.similar.map((s) => s.id)))
+  if (!target || similar.value.length === 0) return
+  void run(() => adminApi.merge(target.id, similar.value.map((s) => s.feedbackId)))
 }
 
 async function generateDraft() {
-  if (!detail.value) return
+  const target = detail.value
+  if (!target) return
   aiNotice.value = ''
   busy.value = true
   try {
-    const res = await adminApi.aiDraft(detail.value.id)
+    const res = await adminApi.aiDraft(target.id)
     replyText.value = res.draft
   } catch (e) {
     aiNotice.value = e instanceof Error ? e.message : 'AI 暂时不可用，可以手写回复或换个时间再试。'
@@ -121,14 +137,15 @@ async function generateDraft() {
 }
 
 function sendReply() {
-  if (!detail.value) return
+  const target = detail.value
+  if (!target) return
   if (!replyText.value.trim()) {
     actionError.value = '回复内容不能为空。'
     return
   }
   const content = replyText.value.trim()
   void run(async () => {
-    await adminApi.reply(detail.value!.id, content)
+    await adminApi.reply(target.id, content)
     replyText.value = ''
   })
 }
@@ -151,7 +168,7 @@ onMounted(load)
 
     <article v-else-if="detail" class="dossier enter">
       <header class="dossier__head">
-        <p class="dossier__code num">{{ detail.code }}</p>
+        <p class="dossier__code num">编号 {{ detail.id }}</p>
         <h1 class="title dossier__title">{{ detail.title }}</h1>
         <div class="dossier__state">
           <StampBadge :status="detail.status" />
@@ -163,9 +180,6 @@ onMounted(load)
 
       <section class="dossier__content" aria-label="意见正文">
         <p>{{ detail.content }}</p>
-        <figure v-if="detail.images.length" class="dossier__images">
-          <img v-for="src in detail.images" :key="src" :src="src" alt="学生上传的截图" />
-        </figure>
       </section>
 
       <hr class="rule" />
@@ -174,32 +188,31 @@ onMounted(load)
         <h2 class="dossier__h">AI 判断</h2>
         <FieldRow label="分类">
           <div class="dossier__edit">
-            <span>{{ CATEGORY_LABEL[detail.category] }}</span>
-            <span v-if="detail.categoryConfidence != null" class="faint num">
-              置信度 {{ detail.categoryConfidence.toFixed(2) }}
+            <span>{{ tagName(detail.tagId) }}</span>
+            <span v-if="detail.aiConfidence != null" class="faint num">
+              置信度 {{ detail.aiConfidence.toFixed(2) }}
             </span>
             <select
               class="mini-select"
-              :value="detail.category"
+              :value="detail.tagId ?? ''"
               :disabled="busy"
               aria-label="修改分类"
-              @change="changeCategory(($event.target as HTMLSelectElement).value)"
+              @change="changeTag(($event.target as HTMLSelectElement).value)"
             >
-              <option v-for="o in CATEGORY_OPTIONS" :key="o.value" :value="o.value">
-                {{ o.label }}
-              </option>
+              <option v-if="detail.tagId == null" value="">未分类</option>
+              <option v-for="o in TAG_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
             </select>
           </div>
         </FieldRow>
         <FieldRow label="情绪">
           <div class="dossier__edit">
-            <span>{{ detail.emotion ? EMOTION_LABEL[detail.emotion] : '未判定' }}</span>
+            <span>{{ emotionName(detail.emotion) }}</span>
             <span v-if="detail.emotionScore != null" class="faint num">
               强度 {{ detail.emotionScore.toFixed(2) }}
             </span>
             <select
               class="mini-select"
-              :value="detail.emotion || 'NEUTRAL'"
+              :value="detail.emotion ?? 'NEUTRAL'"
               :disabled="busy"
               aria-label="修改情绪"
               @change="changeEmotion(($event.target as HTMLSelectElement).value)"
@@ -210,18 +223,18 @@ onMounted(load)
             </select>
           </div>
         </FieldRow>
-        <FieldRow label="来源">
-          <span class="faint">{{ detail.aiSuggested ? 'AI 初判，尚未人工确认' : '已人工确认' }}</span>
+        <FieldRow label="标记">
+          <span class="faint">{{ detail.aiFlagged || '无敏感标记' }}</span>
         </FieldRow>
       </section>
 
-      <template v-if="detail.similar.length">
+      <template v-if="similar.length">
         <hr class="rule" />
         <section aria-label="相似意见">
           <h2 class="dossier__h">相似意见</h2>
           <ul class="similar">
-            <li v-for="s in detail.similar" :key="s.id" class="similar__item">
-              <span class="faint num">{{ s.code }}</span>
+            <li v-for="s in similar" :key="s.feedbackId" class="similar__item">
+              <span class="faint num">#{{ s.feedbackId }}</span>
               <span class="similar__title">{{ s.title }}</span>
               <span class="num faint">{{ Math.round(s.similarity * 100) }}% 相似</span>
             </li>
@@ -232,17 +245,17 @@ onMounted(load)
         </section>
       </template>
 
-      <template v-if="detail.replies.length">
+      <template v-if="replies.length">
         <hr class="rule" />
         <section aria-label="沟通记录">
           <h2 class="dossier__h">沟通记录</h2>
           <ol class="thread">
-            <li v-for="r in detail.replies" :key="r.id" class="thread__item">
+            <li v-for="r in replies" :key="r.id" class="thread__item">
               <p class="thread__who">
-                {{ r.author === 'ADMIN' ? '管理员' : '学生' }}
+                {{ r.senderRole === 'ADMIN' ? '管理员' : '学生' }}
                 <span class="faint">{{ formatTime(r.createdAt) }}</span>
               </p>
-              <p class="thread__body">{{ r.content }}</p>
+              <p class="thread__body">{{ r.replyContent }}</p>
             </li>
           </ol>
         </section>
@@ -300,16 +313,19 @@ onMounted(load)
 
           <template v-else>
             <p class="lede">这条已经回复过了。如果学生补充信息，会重新回到处理中。</p>
-            <button class="btn" type="button" :disabled="busy" @click="archive">确认解决并归档</button>
+            <button class="btn" type="button" :disabled="busy" @click="archive">确认解决并关闭</button>
           </template>
         </section>
       </template>
 
       <p v-else-if="detail.status === 'CLOSED'" class="dossier__done">
-        这条已归档。如果需要继续沟通，学生可以补充反馈重新开启。
+        这条已关闭。如果需要继续沟通，学生可以补充反馈重新开启。
       </p>
       <p v-else-if="detail.status === 'REJECTED'" class="dossier__done">
-        这条已下架。原因：{{ detail.rejectReason || '未记录' }}
+        这条已下架。内容不合规，学生端不再展示。
+      </p>
+      <p v-else-if="detail.status === 'MERGED'" class="dossier__done">
+        这条已并入其他意见，统一回复在 #{{ detail.mergedFromId }}。
       </p>
     </article>
   </div>
@@ -355,19 +371,6 @@ onMounted(load)
 .dossier__content p {
   white-space: pre-wrap;
   color: var(--ink);
-}
-
-.dossier__images {
-  display: flex;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
-}
-
-.dossier__images img {
-  width: 140px;
-  height: 140px;
-  object-fit: cover;
-  border: 1px solid var(--rule);
 }
 
 .dossier__h {

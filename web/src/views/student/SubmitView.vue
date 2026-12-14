@@ -2,8 +2,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { studentApi } from '@/api'
-import type { FeedbackCategory } from '@/api/types'
-import { CATEGORY_OPTIONS } from '@/api/labels'
+import { TAG_OPTIONS } from '@/api/labels'
 import { useAuthStore } from '@/stores/auth'
 import InlineNotice from '@/components/InlineNotice.vue'
 
@@ -12,7 +11,7 @@ const router = useRouter()
 
 const title = ref('')
 const content = ref('')
-const category = ref<FeedbackCategory | ''>('')
+const tagId = ref<number | null>(null)
 const error = ref('')
 const pending = ref(false)
 
@@ -22,12 +21,12 @@ const sending = ref(false)
 const verifying = ref(false)
 const cooldown = ref(0)
 const codeSent = ref(false)
+const devCode = ref('')
 let timer: number | undefined
 
 const titleLeft = computed(() => 50 - title.value.length)
-
 const formReady = computed(
-  () => title.value.trim().length > 0 && content.value.trim().length > 0 && category.value !== '',
+  () => title.value.trim().length > 0 && content.value.trim().length > 0 && tagId.value !== null,
 )
 
 function startCooldown(seconds: number) {
@@ -51,7 +50,9 @@ async function sendCode() {
   try {
     const res = await studentApi.sendCode(email.value)
     codeSent.value = true
-    startCooldown(res.cooldownSeconds || 60)
+    devCode.value = res.devCode || ''
+    // 契约未返回冷却秒数，按业务规则（60 秒）倒计时
+    startCooldown(60)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '验证码发送失败'
   } finally {
@@ -68,7 +69,7 @@ async function verify() {
   verifying.value = true
   try {
     const res = await studentApi.verifyCode(email.value, code.value)
-    auth.loginStudent(res.token, email.value)
+    auth.loginStudent(res.token, res.refreshToken, email.value)
     code.value = ''
     codeSent.value = false
   } catch (e) {
@@ -82,6 +83,7 @@ function changeEmail() {
   auth.logoutStudent()
   codeSent.value = false
   code.value = ''
+  devCode.value = ''
 }
 
 async function submit() {
@@ -99,7 +101,7 @@ async function submit() {
     await studentApi.submit({
       title: title.value.trim(),
       content: content.value.trim(),
-      category: category.value as FeedbackCategory,
+      tagId: tagId.value,
     })
     await router.push({ name: 'student-mine', query: { submitted: '1' } })
   } catch (e) {
@@ -118,12 +120,7 @@ async function submit() {
     <form class="submit__form" @submit.prevent="submit">
       <label class="field">
         <span class="field-label">标题</span>
-        <input
-          v-model="title"
-          class="input"
-          maxlength="50"
-          placeholder="一句话说明是什么事"
-        />
+        <input v-model="title" class="input" maxlength="50" placeholder="一句话说明是什么事" />
         <span v-if="titleLeft < 10" class="counter">还能写 {{ titleLeft }} 字</span>
       </label>
 
@@ -142,13 +139,13 @@ async function submit() {
         <span class="field-label">分类</span>
         <div class="chips" role="group" aria-label="选择分类">
           <button
-            v-for="o in CATEGORY_OPTIONS"
+            v-for="o in TAG_OPTIONS"
             :key="o.value"
             type="button"
             class="chip"
-            :class="{ 'chip--on': category === o.value }"
-            :aria-pressed="category === o.value"
-            @click="category = o.value"
+            :class="{ 'chip--on': tagId === o.value }"
+            :aria-pressed="tagId === o.value"
+            @click="tagId = o.value"
           >
             {{ o.label }}
           </button>
@@ -158,7 +155,7 @@ async function submit() {
       <div class="field">
         <span class="field-label">截图（可选）</span>
         <button class="btn" type="button" disabled>添加图片</button>
-        <p class="faint submit__hint">图片上传待后端对象存储接口就绪后开放。</p>
+        <p class="faint submit__hint">图片需先提交意见、再按反馈 ID 上传，接入时补上。</p>
       </div>
 
       <hr class="rule" />
@@ -172,12 +169,7 @@ async function submit() {
         <template v-else>
           <div class="verify-row">
             <input v-model="email" type="email" class="input" placeholder="you@example.edu" />
-            <button
-              class="btn"
-              type="button"
-              :disabled="sending || cooldown > 0"
-              @click="sendCode"
-            >
+            <button class="btn" type="button" :disabled="sending || cooldown > 0" @click="sendCode">
               {{ cooldown > 0 ? `${cooldown} 秒` : sending ? '发送中…' : '获取验证码' }}
             </button>
           </div>
@@ -187,7 +179,7 @@ async function submit() {
               {{ verifying ? '验证中…' : '验证' }}
             </button>
           </div>
-          <p v-if="codeSent" class="faint submit__hint">开发环境验证码：123456</p>
+          <p v-if="devCode" class="faint submit__hint">开发环境验证码：{{ devCode }}</p>
         </template>
       </div>
 

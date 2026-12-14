@@ -1,6 +1,5 @@
 /**
- * 所有接口路径的唯一来源。
- * 后端口径变更时只改这里（见 docs/02_接口契约.md §二 冲突项）。
+ * 接口路径唯一来源 —— 与后端 DDD §5 / 08_前后端接口对接契约 §六 一致。
  */
 export const EP = {
   student: {
@@ -10,14 +9,18 @@ export const EP = {
     submit: '/api/v1/student/feedback',
     mine: '/api/v1/student/feedback/mine',
     detail: (id: number | string) => `/api/v1/student/feedback/${id}`,
+    replies: (id: number | string) => `/api/v1/student/feedback/${id}/replies`,
     reply: (id: number | string) => `/api/v1/student/feedback/${id}/reply`,
-    upload: '/api/v1/student/upload',
+    upload: (id: number | string) => `/api/v1/student/feedback/${id}/upload`,
+    tagSuggest: '/api/v1/student/tags/suggest',
   },
   admin: {
     login: '/api/v1/admin/auth/login',
     refreshToken: '/api/v1/admin/auth/refresh-token',
     list: '/api/v1/admin/feedback',
     detail: (id: number | string) => `/api/v1/admin/feedback/${id}`,
+    replies: (id: number | string) => `/api/v1/admin/feedback/${id}/replies`,
+    similar: (id: number | string) => `/api/v1/admin/feedback/${id}/similar`,
     tag: (id: number | string) => `/api/v1/admin/feedback/${id}/tag`,
     emotion: (id: number | string) => `/api/v1/admin/feedback/${id}/emotion`,
     status: (id: number | string) => `/api/v1/admin/feedback/${id}/status`,

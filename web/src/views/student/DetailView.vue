@@ -2,14 +2,15 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { studentApi } from '@/api'
-import type { FeedbackDetail } from '@/api/types'
-import { CATEGORY_LABEL, formatTime } from '@/api/labels'
+import type { Feedback, FeedbackReply } from '@/api/types'
+import { formatTime, tagName } from '@/api/labels'
 import StampBadge from '@/components/StampBadge.vue'
 import InlineNotice from '@/components/InlineNotice.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const route = useRoute()
-const detail = ref<FeedbackDetail | null>(null)
+const detail = ref<Feedback | null>(null)
+const replies = ref<FeedbackReply[]>([])
 const loading = ref(true)
 const error = ref('')
 const followUp = ref('')
@@ -23,7 +24,10 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    detail.value = await studentApi.detail(String(route.params.id))
+    const id = String(route.params.id)
+    const [item, list] = await Promise.all([studentApi.detail(id), studentApi.replies(id)])
+    detail.value = item
+    replies.value = list
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
@@ -58,11 +62,11 @@ onMounted(load)
     <EmptyState v-else-if="!detail" title="这条意见找不到了" hint="可能已删除，或者链接不对。" />
 
     <article v-else>
-      <p class="detail__code num">{{ detail.code }}</p>
+      <p class="detail__code num">编号 {{ detail.id }}</p>
       <h1 class="title detail__title">{{ detail.title }}</h1>
       <div class="detail__state">
         <StampBadge :status="detail.status" />
-        <span class="faint">{{ CATEGORY_LABEL[detail.category] }}</span>
+        <span class="faint">{{ tagName(detail.tagId) }}</span>
         <span class="faint">{{ formatTime(detail.createdAt) }}</span>
       </div>
 
@@ -70,16 +74,16 @@ onMounted(load)
 
       <p class="detail__content">{{ detail.content }}</p>
 
-      <template v-if="detail.replies.length">
+      <template v-if="replies.length">
         <hr class="rule" />
         <h2 class="detail__h">沟通记录</h2>
         <ol class="thread">
-          <li v-for="r in detail.replies" :key="r.id" class="thread__item">
+          <li v-for="r in replies" :key="r.id" class="thread__item">
             <p class="thread__who">
-              {{ r.author === 'ADMIN' ? '管理员' : '你' }}
+              {{ r.senderRole === 'ADMIN' ? '管理员' : '你' }}
               <span class="faint">{{ formatTime(r.createdAt) }}</span>
             </p>
-            <p class="thread__body">{{ r.content }}</p>
+            <p class="thread__body">{{ r.replyContent }}</p>
           </li>
         </ol>
       </template>
@@ -114,10 +118,9 @@ onMounted(load)
 
 .detail__code {
   margin-top: var(--sp-5);
-  font-family: var(--font-display);
   font-size: var(--fs-sm);
   color: var(--ink-faint);
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
 }
 
 .detail__title {

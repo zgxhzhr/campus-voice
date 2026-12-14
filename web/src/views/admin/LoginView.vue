@@ -23,7 +23,7 @@ async function submit() {
   pending.value = true
   try {
     const res = await adminApi.login(username.value, password.value)
-    auth.loginAdmin(res.token)
+    auth.loginAdmin(res.token, res.refreshToken)
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/admin'
     await router.replace(redirect)
   } catch (e) {

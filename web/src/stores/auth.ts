@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { clearToken, getToken, setToken } from '@/api/client'
+import { clearTokens, getToken, setTokens } from '@/api/client'
 
 const EMAIL_KEY = 'cv.student.email'
 
@@ -12,25 +12,25 @@ export const useAuthStore = defineStore('auth', () => {
   const studentReady = computed(() => Boolean(studentToken.value))
   const adminReady = computed(() => Boolean(adminToken.value))
 
-  function loginStudent(token: string, email: string) {
-    setToken('student', token)
+  function loginStudent(token: string, refreshToken: string, email: string) {
+    setTokens('student', token, refreshToken)
     studentToken.value = token
     studentEmail.value = email
     localStorage.setItem(EMAIL_KEY, email)
   }
 
   function logoutStudent() {
-    clearToken('student')
+    clearTokens('student')
     studentToken.value = null
   }
 
-  function loginAdmin(token: string) {
-    setToken('admin', token)
+  function loginAdmin(token: string, refreshToken: string) {
+    setTokens('admin', token, refreshToken)
     adminToken.value = token
   }
 
   function logoutAdmin() {
-    clearToken('admin')
+    clearTokens('admin')
     adminToken.value = null
   }
 

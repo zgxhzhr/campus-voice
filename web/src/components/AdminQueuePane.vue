@@ -1,16 +1,10 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElInput, ElOption, ElPagination, ElSelect } from 'element-plus'
+import { ElOption, ElPagination, ElSelect } from 'element-plus'
 import { adminApi } from '@/api'
 import type { AdminFeedbackQuery, Feedback, StatsOverview } from '@/api/types'
-import {
-  CATEGORY_LABEL,
-  CATEGORY_OPTIONS,
-  EMOTION_OPTIONS,
-  STATUS_LABEL,
-  fromNow,
-} from '@/api/labels'
+import { EMOTION_OPTIONS, STATUS_OPTIONS, TAG_OPTIONS, fromNow, tagName } from '@/api/labels'
 import StampBadge from './StampBadge.vue'
 import EmptyState from './EmptyState.vue'
 import InlineNotice from './InlineNotice.vue'
@@ -18,27 +12,28 @@ import InlineNotice from './InlineNotice.vue'
 const route = useRoute()
 const router = useRouter()
 
-const query = ref<AdminFeedbackQuery>({
-  category: '',
+const filters = ref<{ tagId?: number; status: string; emotion: string }>({
+  tagId: undefined,
   status: '',
   emotion: '',
-  keyword: '',
 })
 const rows = ref<Feedback[]>([])
 const total = ref(0)
 const page = ref(1)
-const size = 20
+const size = 10
 const loading = ref(false)
 const error = ref('')
 const stats = ref<StatsOverview | null>(null)
-
-const statusOptions = Object.entries(STATUS_LABEL).map(([value, label]) => ({ value, label }))
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const res = await adminApi.list({ ...query.value, page: page.value, size })
+    const query: AdminFeedbackQuery = { page: page.value, size }
+    if (typeof filters.value.tagId === 'number') query.tagId = filters.value.tagId
+    if (filters.value.status) query.status = filters.value.status
+    if (filters.value.emotion) query.emotion = filters.value.emotion
+    const res = await adminApi.list(query)
     rows.value = res.records
     total.value = res.total
   } catch (e) {
@@ -64,8 +59,13 @@ function isActive(id: number): boolean {
   return String(route.params.id || '') === String(id)
 }
 
+function onExternalChange() {
+  void load()
+  void loadStats()
+}
+
 watch(
-  [() => query.value.category, () => query.value.status, () => query.value.emotion, () => query.value.keyword],
+  [() => filters.value.tagId, () => filters.value.status, () => filters.value.emotion],
   () => {
     if (page.value !== 1) page.value = 1
     else void load()
@@ -80,14 +80,7 @@ onMounted(() => {
   window.addEventListener('cv:feedback-changed', onExternalChange)
 })
 
-function onExternalChange() {
-  void load()
-  void loadStats()
-}
-
-onUnmounted(() => {
-  window.removeEventListener('cv:feedback-changed', onExternalChange)
-})
+onUnmounted(() => window.removeEventListener('cv:feedback-changed', onExternalChange))
 </script>
 
 <template>
@@ -98,38 +91,25 @@ onUnmounted(() => {
         <span>条意见</span>
       </span>
       <span class="queue__stat">
-        <b class="num">{{ stats?.byEmotion?.NEGATIVE ?? '—' }}</b>
+        <b class="num">{{ stats?.emotion_NEGATIVE ?? 0 }}</b>
         <span>条负面</span>
       </span>
       <span class="queue__stat">
-        <b class="num">{{ stats?.avgHandleHours ?? '—' }}</b>
+        <b class="num">{{ stats?.avgProcessHours ?? '—' }}</b>
         <span>小时平均</span>
       </span>
     </div>
 
     <div class="queue__filters">
-      <ElInput
-        v-model="query.keyword"
-        size="small"
-        placeholder="搜标题、内容或编号"
-        clearable
-      />
-      <div class="queue__selects">
-        <ElSelect v-model="query.category" size="small" placeholder="分类" clearable>
-          <ElOption
-            v-for="o in CATEGORY_OPTIONS"
-            :key="o.value"
-            :label="o.label"
-            :value="o.value"
-          />
-        </ElSelect>
-        <ElSelect v-model="query.status" size="small" placeholder="状态" clearable>
-          <ElOption v-for="o in statusOptions" :key="o.value" :label="o.label" :value="o.value" />
-        </ElSelect>
-        <ElSelect v-model="query.emotion" size="small" placeholder="情绪" clearable>
-          <ElOption v-for="o in EMOTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-        </ElSelect>
-      </div>
+      <ElSelect v-model="filters.tagId" size="small" placeholder="分类" clearable>
+        <ElOption v-for="o in TAG_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+      </ElSelect>
+      <ElSelect v-model="filters.status" size="small" placeholder="状态" clearable>
+        <ElOption v-for="o in STATUS_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+      </ElSelect>
+      <ElSelect v-model="filters.emotion" size="small" placeholder="情绪" clearable>
+        <ElOption v-for="o in EMOTION_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+      </ElSelect>
     </div>
 
     <InlineNotice v-if="error" tone="error">{{ error }}</InlineNotice>
@@ -155,7 +135,7 @@ onUnmounted(() => {
         <span class="qrow__title">{{ item.title }}</span>
         <span class="qrow__meta">
           <StampBadge :status="item.status" size="sm" />
-          <span>{{ CATEGORY_LABEL[item.category] }}</span>
+          <span>{{ tagName(item.tagId) }}</span>
           <span>{{ fromNow(item.createdAt) }}</span>
         </span>
       </button>
@@ -205,17 +185,11 @@ onUnmounted(() => {
 }
 
 .queue__filters {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--rule);
-}
-
-.queue__selects {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--rule);
 }
 
 .queue__list {

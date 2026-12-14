@@ -3,7 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { studentApi } from '@/api'
 import type { Feedback } from '@/api/types'
-import { CATEGORY_LABEL, fromNow } from '@/api/labels'
+import { fromNow, tagName } from '@/api/labels'
 import StampBadge from '@/components/StampBadge.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import InlineNotice from '@/components/InlineNotice.vue'
@@ -57,7 +57,7 @@ onMounted(load)
           <span class="list__title">{{ item.title }}</span>
           <span class="list__meta">
             <StampBadge :status="item.status" size="sm" />
-            <span>{{ CATEGORY_LABEL[item.category] }}</span>
+            <span>{{ tagName(item.tagId) }}</span>
             <span>{{ fromNow(item.createdAt) }}</span>
           </span>
         </RouterLink>
