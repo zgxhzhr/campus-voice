@@ -2,11 +2,11 @@
 
 > 30 秒说清楚，留下邮箱就能收到回音。
 
-学生端与管理端的前端实现。**本仓库只做前端**，后端与系统级设计文档在
-[campus-voice-server](https://github.com/zgxhzhr/campus-voice-server)，由其他成员维护。
+学生端与管理端的前端实现。本目录是 `campus-voice-server` 仓库的 `web/`：
+后端代码在同仓 `../src/`，系统设计文档在 `../docs/`。
 
-> **当前是两个仓库的临时状态。** 计划在后端业务代码推送后，把本仓库以 `web/` 子目录并入后端仓库，
-> 形成单仓库（后端文件位置不变）。原因与执行方式见 [docs/README.md](docs/README.md) 的「仓库状态」。
+> **开发分工不变**：前端不直接改后端代码，需要后端配合的地方写进
+> [docs/03_给后端的接口问题清单.md](docs/03_给后端的接口问题清单.md)。
 
 ---
 
@@ -30,6 +30,7 @@
 ## 快速开始
 
 ```bash
+cd web             # 在 campus-voice-server 仓库根目录下
 npm install
 npm run dev        # http://localhost:5173
 ```
