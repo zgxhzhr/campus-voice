@@ -10,6 +10,7 @@ import com.campusvoice.mapper.FeedbackMapper;
 import com.campusvoice.service.FeedbackService;
 import com.campusvoice.service.ai.dto.SimilarFeedback;
 import com.campusvoice.vo.ApiResponse;
+import com.campusvoice.vo.FeedbackDetailVO;
 import com.campusvoice.vo.PageVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -45,7 +46,7 @@ public class AdminFeedbackController {
     }
 
     @GetMapping("/{id}")
-    public ApiResponse<Feedback> detail(@PathVariable Long id) {
+    public ApiResponse<FeedbackDetailVO> detail(@PathVariable Long id) {
         return ApiResponse.ok(feedbackService.detail(id));
     }
 

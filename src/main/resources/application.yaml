@@ -102,6 +102,8 @@ ai:
 minio:
   enabled: ${MINIO_ENABLED:false}
   endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+  # 图片对外访问域名（不带 bucket 路径）；未配置时回退到 endpoint。生产建议指向公开读域名或 CDN
+  public-url: ${MINIO_PUBLIC_URL:}
   access-key: ${MINIO_ACCESS_KEY:}
   secret-key: ${MINIO_SECRET_KEY:}
   bucket: ${MINIO_BUCKET:campus-voice}

@@ -7,6 +7,7 @@ import com.campusvoice.service.FeedbackService;
 import com.campusvoice.vo.ApiResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
@@ -19,12 +20,15 @@ import java.util.Map;
 public class StudentAuthController {
     private final AuthService authService;
 
+    @Value("${security.verify-code-cooldown-seconds:60}") private int cooldownSeconds;
+
     /** 发送邮箱验证码；dev 降级时 devCode 非空（前端展示） */
     @PostMapping("/send-code")
     public ApiResponse<Map<String, Object>> sendCode(@Valid @RequestBody SendCodeRequest req) {
         String devCode = authService.sendCode(req.getEmail());
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("sent", true);
+        data.put("cooldownSeconds", cooldownSeconds); // 问题清单 B3：规则单一来源
         if (devCode != null) data.put("devCode", devCode);
         return ApiResponse.ok(data);
     }

@@ -8,6 +8,7 @@ import com.campusvoice.entity.FeedbackReply;
 import com.campusvoice.service.FeedbackService;
 import com.campusvoice.service.UploadService;
 import com.campusvoice.vo.ApiResponse;
+import com.campusvoice.vo.FeedbackDetailVO;
 import com.campusvoice.vo.PageVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +40,7 @@ public class StudentFeedbackController {
 
     /** 意见详情（含越权校验） */
     @GetMapping("/{id}")
-    public ApiResponse<Feedback> detail(@PathVariable Long id) {
+    public ApiResponse<FeedbackDetailVO> detail(@PathVariable Long id) {
         return ApiResponse.ok(feedbackService.detail(id));
     }
 

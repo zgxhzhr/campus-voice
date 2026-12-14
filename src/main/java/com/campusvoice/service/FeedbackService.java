@@ -16,6 +16,8 @@ import com.campusvoice.util.ValidationUtil;
 import com.campusvoice.vo.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,6 +43,9 @@ public class FeedbackService {
     private final StateMachine stateMachine;
     private final EmailService emailService;
     private final MaskingService maskingService;
+
+    @Value("${minio.public-url:${minio.endpoint:http://localhost:9000}}") private String minioPublicUrl;
+    @Value("${minio.bucket:campus-voice}") private String minioBucket;
 
     /** 学生提交意见：AI 分类/情绪/敏感词 -> 入库 -> 返回 */
     @Transactional
@@ -96,14 +101,36 @@ public class FeedbackService {
                         .orderByDesc(Feedback::getCreatedAt));
     }
 
-    /** 意见详情（学生只能看自己的；管理员看全部） */
-    public Feedback detail(Long id) {
+    /** 意见详情（学生只能看自己的；管理员看全部），带图片列表（问题清单 A1） */
+    public FeedbackDetailVO detail(Long id) {
         Feedback fb = feedbackMapper.selectById(id);
         if (fb == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
         if (AuthContext.isStudent() && !fb.getStudentId().equals(AuthContext.userId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "无权查看他人意见");
         }
-        return fb;
+        FeedbackDetailVO vo = new FeedbackDetailVO();
+        BeanUtils.copyProperties(fb, vo);
+        vo.setImages(toImageVOs(imageMapper.selectList(new LambdaQueryWrapper<FeedbackImage>()
+                .eq(FeedbackImage::getFeedbackId, id)
+                .orderByAsc(FeedbackImage::getCreatedAt))));
+        return vo;
+    }
+
+    /** FeedbackImage -> ImageVO，把内部 minioPath 转成可访问 URL */
+    private List<ImageVO> toImageVOs(List<FeedbackImage> rows) {
+        List<ImageVO> out = new ArrayList<>();
+        String base = minioPublicUrl.replaceAll("/+$", "");
+        for (FeedbackImage img : rows) {
+            ImageVO iv = new ImageVO();
+            iv.setId(img.getId());
+            iv.setFileName(img.getFileName());
+            iv.setFileSize(img.getFileSize());
+            iv.setMimeType(img.getMimeType());
+            iv.setCreatedAt(img.getCreatedAt());
+            iv.setUrl(base + "/" + minioBucket + "/" + img.getMinioPath());
+            out.add(iv);
+        }
+        return out;
     }
 
     /** 回复历史 */
