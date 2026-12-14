@@ -1,0 +1,77 @@
+# 测试环境配置：H2 内存库替代 MySQL，使 @SpringBootTest 无需外部依赖即可加载上下文
+# 注意：此文件完全覆盖 main/resources/application.yaml，需包含所有 @Value 占位符
+spring:
+  datasource:
+    url: jdbc:h2:mem:campusvoice;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  sql:
+    init:
+      mode: never
+  mail:
+    host: localhost
+    port: 2525
+    username:
+    password:
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+server:
+  port: 0
+
+jwt:
+  secret: test-jwt-secret-campus-voice-2026-change-me-long-enough-key
+  student-ttl-days: 30
+  admin-ttl-hours: 12
+  refresh-ttl-days: 7
+
+masking:
+  pepper: test-pepper
+
+encryption:
+  master-key: YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=
+
+security:
+  verify-code-ttl-minutes: 10
+  verify-code-cooldown-seconds: 60
+  daily-submit-limit: 5
+  login-max-attempts: 5
+  lock-minutes: 30
+
+mail:
+  dev-show-code: true
+
+ai:
+  enabled: false
+  provider: fallback
+  api-key:
+  base-url:
+  model: qwen-plus
+  timeout-ms: 5000
+  prompts:
+    classify: test
+    emotion: test
+    draft: test
+    sensitive: test
+
+minio:
+  enabled: false
+  endpoint: http://localhost:9000
+  access-key:
+  secret-key:
+  bucket: campus-voice
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,ai-health

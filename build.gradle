@@ -20,9 +20,47 @@ repositories {
 }
 
 dependencies {
+    // Web（Spring Boot 4 使用 webmvc starter）
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-actuator'
+
+    // 持久层：MyBatis-Plus（Spring Boot 4 专用 starter）
+    implementation 'com.baomidou:mybatis-plus-spring-boot4-starter:3.5.19'
+    // 3.5.19 起分页/SQL 拦截器等拆分到 jsqlparser 模块
+    implementation 'com.baomidou:mybatis-plus-jsqlparser:3.5.19'
+    runtimeOnly 'com.mysql:mysql-connector-j'
+
+    // BCrypt 密码哈希（独立 crypto 模块，不引入整套 Spring Security）
+    implementation 'org.springframework.security:spring-security-crypto'
+
+    // JWT（jjwt 0.13：api 为 compile，impl/jackson 运行时）
+    implementation 'io.jsonwebtoken:jjwt-api:0.13.0'
+    runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.13.0'
+    runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.13.0'
+
+    // 邮件
+    implementation 'org.springframework.boot:spring-boot-starter-mail'
+
+    // JSON（ai_audit_log.ai_output 字段、通用工具）
+    implementation 'com.fasterxml.jackson.core:jackson-databind'
+    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
+
+    // 工具（脱敏/加密辅助，可选，当前实现主要用 JDK 内置）
+    implementation 'cn.hutool:hutool-all:5.8.48'
+
+    // Lombok（DTO/Entity 简化，减少样板代码）
+    compileOnly 'org.projectlombok:lombok'
+    annotationProcessor 'org.projectlombok:lombok'
+    testCompileOnly 'org.projectlombok:lombok'
+    testAnnotationProcessor 'org.projectlombok:lombok'
+
+    // 测试
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // H2 供本地/测试环境零外部依赖启动（生产用 MySQL，互不干扰）
+    runtimeOnly 'com.h2database:h2'
 }
 
 tasks.named('test') {

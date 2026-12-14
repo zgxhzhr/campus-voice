@@ -130,13 +130,15 @@
 
 | 需求 | 后端接口 | 前端页面 | 测试用例 |
 |---|---|---|---|
-| F-S1 意见提交 | `POST /api/v1/feedback` | 学生端 /submit | TC-S1 / TC-S2 |
-| F-S2 邮箱验证码 | `POST /api/v1/auth/send-code` | 学生端 /submit | TC-S3 |
-| F-S4 我的意见列表 | `GET /api/v1/feedback/mine` | 学生端 /mine | TC-S4 |
+| F-S1 意见提交 | `POST /api/v1/student/feedback` | 学生端 /submit | TC-S1 / TC-S2 |
+| F-S2 邮箱验证码 | `POST /api/v1/student/auth/send-code` | 学生端 /submit | TC-S3 |
+| F-S4 我的意见列表 | `GET /api/v1/student/feedback/mine` | 学生端 /mine | TC-S4 |
 | F-A2 意见列表 | `GET /api/v1/admin/feedback` | 管理端 /list | TC-A1 |
 | F-A3 意见详情 | `GET /api/v1/admin/feedback/{id}` | 管理端 /detail | TC-A2 |
-| F-A4 AI 分类修改 | `PUT /api/v1/admin/feedback/{id}/category` | 管理端 /detail | TC-A3 |
+| F-A4 AI 分类修改 | `PUT /api/v1/admin/feedback/{id}/tag` | 管理端 /detail | TC-A3 |
 | F-A6 相似合并 | `POST /api/v1/admin/feedback/{id}/merge` | 管理端 /detail | TC-A4 |
 | F-A7 AI 草稿 | `POST /api/v1/admin/feedback/{id}/ai-draft` | 管理端 /detail | TC-A5 |
+
+> 接口路径以 [04 详细设计文档 DDD §5](04_详细设计文档_DDD.md) 为唯一真源；本表随 DDD 同步，前端按此对接。
 | F-B3 脱敏 / 加密 | `MaskingService` / `EncryptionService`（内部服务） | — | TC-B1 |
 | F-B4 AI 服务网关 | `AiService`（内部服务） | — | TC-B2 |

@@ -193,17 +193,48 @@ campus-voice-server/
 
 ## API 概览
 
+> 路径以 **[04 详细设计文档 DDD §5](docs/04_详细设计文档_DDD.md)** 为唯一真源，前端按此对接。
+> 学生端统一带 `/student` 前缀；"修正 AI 分类"接口为 `/tag`（非 `/category`）。
+
+**学生端**
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/api/v1/auth/send-code` | 发送邮箱验证码 |
-| `POST` | `/api/v1/feedback` | 提交意见（自动触发 AI 分类/情绪/聚类） |
-| `GET` | `/api/v1/feedback/mine` | 我的意见列表（凭匿名 token） |
+| `POST` | `/api/v1/student/auth/send-code` | 发送邮箱验证码（SMTP 不可用时 dev 降级返回 devCode） |
+| `POST` | `/api/v1/student/auth/verify-code` | 验证码校验 → 返回匿名 token + refreshToken |
+| `POST` | `/api/v1/student/auth/refresh-token` | 刷新 token |
+| `POST` | `/api/v1/student/feedback` | 提交意见（自动触发 AI 分类/情绪/敏感词） |
+| `GET` | `/api/v1/student/feedback/mine` | 我的意见列表（凭匿名 token） |
+| `GET` | `/api/v1/student/feedback/{id}` | 意见详情（含回复历史） |
+| `POST` | `/api/v1/student/feedback/{id}/reply` | 学生补充反馈 |
+| `GET` | `/api/v1/student/tags/suggest` | AI 标签补全 |
+| `POST` | `/api/v1/student/feedback/{id}/upload` | 图片上传（MinIO，未配置时降级） |
+
+**管理端**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/v1/admin/auth/login` | 管理员登录 |
+| `POST` | `/api/v1/admin/auth/refresh-token` | 刷新 token |
 | `GET` | `/api/v1/admin/feedback` | 意见列表（按分类/状态/时间/情绪筛选） |
 | `GET` | `/api/v1/admin/feedback/{id}` | 意见详情 + AI 辅助面板 |
-| `PUT` | `/api/v1/admin/feedback/{id}/category` | 修正 AI 分类（写审计） |
-| `POST` | `/api/v1/admin/feedback/{id}/merge` | 合并相似意见 |
+| `GET` | `/api/v1/admin/feedback/{id}/replies` | 回复历史 |
+| `GET` | `/api/v1/admin/feedback/{id}/similar` | 相似意见 |
+| `PUT` | `/api/v1/admin/feedback/{id}/tag` | 修正 AI 分类（写审计） |
+| `PUT` | `/api/v1/admin/feedback/{id}/emotion` | 修正情绪极性（写审计） |
+| `PUT` | `/api/v1/admin/feedback/{id}/status` | 状态流转（走状态机校验） |
 | `POST` | `/api/v1/admin/feedback/{id}/ai-draft` | 生成回复草稿 |
+| `POST` | `/api/v1/admin/feedback/{id}/reply` | 发送最终回复 |
+| `POST` | `/api/v1/admin/feedback/{id}/merge` | 合并相似意见 |
+| `POST` | `/api/v1/admin/feedback/{id}/reject` | 下架敏感意见 |
+| `GET` | `/api/v1/admin/stats/overview` | 基础统计面板 |
+
+**运维**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
 | `GET` | `/actuator/health` | 健康检查 |
+| `GET` | `/actuator/ai-health` | AI 网关健康与当前 provider |
 
 ---
 
@@ -211,14 +242,15 @@ campus-voice-server/
 
 - [x] 立项调研 / BRD / SRS / 详细设计 / 测试计划 / 部署手册
 - [x] 工程脚手架（Gradle + Spring Boot + 启动类 + 测试骨架）
-- [ ] 数据库建表与实体/Mapper
-- [ ] 匿名身份与 JWT 认证链路
-- [ ] 意见 CRUD 与状态机
-- [ ] `MaskingService` / `EncryptionService` 脱敏与加密
-- [ ] `AiService` 网关（分类 / 情绪 / 聚类 / 草稿 / 敏感词）+ 降级实现
-- [ ] 审计日志拦截器
-- [ ] 邮件通知
-- [ ] 统计面板接口
+- [x] 数据库建表与实体/Mapper（`schema.sql` / `data.sql` + 8 张表）
+- [x] 匿名身份与 JWT 认证链路（验证码登录 / 管理员登录 / 双 token 刷新）
+- [x] 意见 CRUD 与状态机（提交 / 回复 / 合并 / 下架 / 状态流转）
+- [x] `MaskingService` / `EncryptionService` 脱敏与加密
+- [x] `AiService` 网关（分类 / 情绪 / 聚类 / 草稿 / 敏感词 / 标签补全）+ 降级实现 + 审计留痕
+- [x] 审计日志（`AiAuditLog` + 领域服务落库）
+- [x] 邮件通知（SMTP 不可用自动降级，dev 环境回显验证码）
+- [x] 统计面板接口（分类/情绪/状态聚合 + 处理时效）
+- [ ] 图片上传 MinIO 实连（当前为可选降级桩，配置 `minio.enabled` 后可启用）
 - [ ] 前端学生端 / 管理端（独立仓库）
 
 ### MVP 明确不做
@@ -240,6 +272,7 @@ campus-voice-server/
 | [05 人机协同记录](docs/05_人机协同记录.md) | Prompt 全文、AI 输出样本、人工干预与决策留痕 |
 | [06 测试计划与用例](docs/06_测试计划与用例.md) | 测试策略、核心用例与通过标准 |
 | [07 部署手册](docs/07_部署手册.md) | 环境依赖、构建启动、内网穿透、排障 |
+| [08 前后端接口对接契约](docs/08_前后端接口对接契约.md) | 响应包/错误码/分页/枚举/图片上传的前端对接约定（前端必读） |
 | [99 技术债与改进方向](docs/99_技术债与改进方向.md) | 已知妥协、升级路径与答辩口径 |
 
 文档索引、阅读顺序，以及「改代码时该同步哪份文档」的对照表见 **[docs/README.md](docs/README.md)**。

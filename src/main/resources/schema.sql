@@ -1,0 +1,118 @@
+-- ============================================================
+-- CampusVoice Server 建表 DDL
+-- 依据：04_详细设计文档_DDD.md §二
+-- 说明：email_hash 为技术债 TD-5 的落地——加密邮箱无法直接查重，
+--       额外存一份 SHA-256(email+pepper) 哈希专用于查找。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS student_user (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '自增主键',
+    anonymous_id    VARCHAR(128) NOT NULL UNIQUE COMMENT 'SHA-256(student_id + per-user salt)',
+    nickname_hash   VARCHAR(128) NOT NULL COMMENT 'SHA-256(昵称 + per-user salt)，展示一律同学A',
+    email_cipher    VARCHAR(512) NOT NULL COMMENT 'AES-256-GCM 加密邮箱(Base64)',
+    email_iv        VARCHAR(64)  NOT NULL COMMENT 'AES-GCM 12字节 IV(Base64)',
+    email_hash      VARCHAR(128) NULL COMMENT 'SHA-256(email+pepper)，仅用于按邮箱查重/查找',
+    algo_version    VARCHAR(16)  NOT NULL DEFAULT 'v2' COMMENT 'v1=MD5, v2=SHA-256',
+    salt            VARCHAR(64)  NOT NULL COMMENT 'per-user 随机盐 64 hex',
+    email_verified  TINYINT(1)   NOT NULL DEFAULT 1,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_anonymous_id (anonymous_id),
+    INDEX idx_email_hash (email_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生用户（脱敏存储 v2）';
+
+CREATE TABLE IF NOT EXISTS admin_user (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    username        VARCHAR(64)  NOT NULL UNIQUE,
+    password_bcrypt VARCHAR(128) NOT NULL COMMENT 'BCrypt 哈希',
+    display_name    VARCHAR(64)  NOT NULL,
+    role            VARCHAR(32)  NOT NULL DEFAULT 'ADMIN',
+    locked          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '5次失败后锁定30分钟',
+    locked_until    DATETIME     NULL,
+    failed_attempts INT          NOT NULL DEFAULT 0,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理员账号';
+
+CREATE TABLE IF NOT EXISTS feedback_tag (
+    id          TINYINT PRIMARY KEY,
+    name        VARCHAR(32) NOT NULL UNIQUE COMMENT '教学/后勤/设施/安全/其他',
+    color       VARCHAR(16) DEFAULT '#0FDC78',
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='分类标签（预置5条）';
+
+CREATE TABLE IF NOT EXISTS feedback (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    student_id      BIGINT       NOT NULL COMMENT '关联 student_user.id',
+    title           VARCHAR(100) NOT NULL COMMENT '意见标题',
+    content         TEXT         NOT NULL COMMENT '意见正文',
+    tag_id          TINYINT      NULL COMMENT '分类结果（AI 初判，可人工修改）',
+    emotion         VARCHAR(16)  NULL COMMENT 'POSITIVE/NEGATIVE/NEUTRAL',
+    emotion_score   DECIMAL(3,2) NULL COMMENT '情绪强度 0-1',
+    status          VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/HANDLING/REPLIED/CLOSED/REJECTED/MERGED',
+    ai_confidence   DECIMAL(3,2) NULL COMMENT 'AI 分类置信度 <0.7 标记待人工',
+    merged_from_id  BIGINT       NULL COMMENT '被合并时指向主意见',
+    ai_flagged      VARCHAR(255) NULL COMMENT 'AI 敏感词命中，逗号分隔',
+    deleted         TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '逻辑删除（管理员软删除）',
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_student_id (student_id),
+    INDEX idx_tag_id (tag_id),
+    INDEX idx_status (status),
+    INDEX idx_emotion (emotion),
+    INDEX idx_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='意见主表';
+
+CREATE TABLE IF NOT EXISTS feedback_reply (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    feedback_id     BIGINT      NOT NULL,
+    sender_role     VARCHAR(16) NOT NULL COMMENT 'ADMIN / STUDENT',
+    reply_content   TEXT        NOT NULL,
+    reply_type      VARCHAR(16) NOT NULL DEFAULT 'MANUAL' COMMENT 'MANUAL / AI_DRAFT / HUMAN_EDITED',
+    ai_draft_ref    VARCHAR(64) NULL COMMENT '基于 AI 草稿时关联 ai_audit_log.id',
+    created_at      DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_feedback_id (feedback_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='回复历史（支持多轮）';
+
+CREATE TABLE IF NOT EXISTS feedback_image (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    feedback_id     BIGINT      NOT NULL,
+    minio_path      VARCHAR(512) NOT NULL COMMENT 'MinIO 存储路径',
+    file_name       VARCHAR(128) NULL,
+    file_size       INT          NULL,
+    mime_type       VARCHAR(64)  NULL,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_feedback_id_2 (feedback_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='意见图片';
+
+CREATE TABLE IF NOT EXISTS ai_audit_log (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    feedback_id     BIGINT      NULL COMMENT '关联意见 ID',
+    action_type     VARCHAR(32) NOT NULL COMMENT 'CLASSIFY/EMOTION/SIMILAR/DRAFT/MODIFY_*',
+    target_field    VARCHAR(64) NULL COMMENT '修改的字段',
+    ai_output       JSON        NULL COMMENT 'AI 原始输出',
+    human_input     VARCHAR(128) NULL COMMENT '人工修改后的值',
+    human_action    VARCHAR(16) NOT NULL DEFAULT 'CONFIRMED' COMMENT 'CONFIRMED/MODIFIED/DISMISSED',
+    executed_by     BIGINT      NULL COMMENT '操作人（管理员ID或系统）',
+    ai_provider     VARCHAR(32) NULL COMMENT '大模型供应商',
+    duration_ms     INT         NULL COMMENT 'AI 调用耗时',
+    success         TINYINT(1)  NOT NULL DEFAULT 1,
+    error_msg       VARCHAR(512) NULL,
+    prompt_snippet  VARCHAR(1024) NULL COMMENT 'Prompt 片段留痕',
+    created_at      DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_feedback_id_3 (feedback_id),
+    INDEX idx_action_type (action_type),
+    INDEX idx_created_at_2 (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI 审计日志（人机协同全程可追溯）';
+
+-- 邮箱验证码（持久化为表，替代内存 Map，便于多实例与过期清理）
+CREATE TABLE IF NOT EXISTS email_code (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    email_hash      VARCHAR(128) NOT NULL COMMENT '邮箱哈希',
+    code_hash       VARCHAR(128) NOT NULL COMMENT '验证码哈希（不明文存）',
+    expires_at      DATETIME     NOT NULL,
+    used            TINYINT(1)   NOT NULL DEFAULT 0,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_email_hash_2 (email_hash),
+    INDEX idx_expires_at (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='邮箱验证码';

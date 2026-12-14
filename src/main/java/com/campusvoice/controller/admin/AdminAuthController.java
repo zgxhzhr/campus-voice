@@ -1,0 +1,36 @@
+package com.campusvoice.controller.admin;
+
+import com.campusvoice.dto.AdminLoginRequest;
+import com.campusvoice.dto.RefreshTokenRequest;
+import com.campusvoice.dto.TokenResponse;
+import com.campusvoice.entity.Feedback;
+import com.campusvoice.exception.BizException;
+import com.campusvoice.exception.ErrorCode;
+import com.campusvoice.interceptor.AuthContext;
+import com.campusvoice.service.AdminService;
+import com.campusvoice.service.AuthService;
+import com.campusvoice.service.FeedbackService;
+import com.campusvoice.service.StatsService;
+import com.campusvoice.vo.ApiResponse;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.*;
+
+/** 管理员认证接口（DDD §5.2） */
+@RestController
+@RequestMapping("/api/v1/admin/auth")
+@RequiredArgsConstructor
+public class AdminAuthController {
+    private final AdminService adminService;
+    private final AuthService authService;
+
+    @PostMapping("/login")
+    public ApiResponse<TokenResponse> login(@Valid @RequestBody AdminLoginRequest req) {
+        return ApiResponse.ok(adminService.login(req.getUsername(), req.getPassword()));
+    }
+
+    @PostMapping("/refresh-token")
+    public ApiResponse<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest req) {
+        return ApiResponse.ok(authService.refresh(req.getRefreshToken()));
+    }
+}
