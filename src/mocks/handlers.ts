@@ -38,6 +38,15 @@ export const handlers = [
     })
   }),
 
+  mswHttp.post('/api/v1/student/auth/refresh-token', async ({ request }) => {
+    await delay(200)
+    if (!authorized(request, 'student')) return fail('登录已过期', 401)
+    return ok({
+      token: `student-${Date.now()}`,
+      expiresAt: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    })
+  }),
+
   mswHttp.post('/api/v1/student/feedback', async ({ request }) => {
     await delay(600)
     if (!authorized(request, 'student')) return fail('请先验证邮箱', 401)
@@ -116,6 +125,15 @@ export const handlers = [
     ) {
       return fail('账号或密码不正确')
     }
+    return ok({
+      token: `admin-${Date.now()}`,
+      expiresAt: new Date(Date.now() + 8 * 3600_000).toISOString(),
+    })
+  }),
+
+  mswHttp.post('/api/v1/admin/auth/refresh-token', async ({ request }) => {
+    await delay(200)
+    if (!authorized(request, 'admin')) return fail('登录已过期', 401)
     return ok({
       token: `admin-${Date.now()}`,
       expiresAt: new Date(Date.now() + 8 * 3600_000).toISOString(),

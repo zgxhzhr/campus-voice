@@ -1,11 +1,21 @@
-import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios'
-import type { ApiResult } from './types'
+import axios, {
+  type AxiosInstance,
+  type AxiosRequestConfig,
+  type InternalAxiosRequestConfig,
+} from 'axios'
+import type { ApiResult, TokenResult } from './types'
+import { EP } from './endpoints'
 
 export type Realm = 'student' | 'admin'
 
 const TOKEN_KEY: Record<Realm, string> = {
   student: 'cv.student.token',
   admin: 'cv.admin.token',
+}
+
+const REFRESH_URL: Record<Realm, string> = {
+  student: EP.student.refreshToken,
+  admin: EP.admin.refreshToken,
 }
 
 export function getToken(realm: Realm): string | null {
@@ -32,6 +42,40 @@ export class ApiError extends Error {
   }
 }
 
+function notifyExpired() {
+  window.dispatchEvent(new CustomEvent('cv:auth-expired'))
+}
+
+/** 同一 realm 的并发 401 只发一次 refresh */
+const refreshing: Record<Realm, Promise<string> | null> = { student: null, admin: null }
+
+async function refresh(realm: Realm): Promise<string> {
+  const inFlight = refreshing[realm]
+  if (inFlight) return inFlight
+
+  const task = (async () => {
+    const res = await axios.post<ApiResult<TokenResult>>(REFRESH_URL[realm], null, {
+      headers: { Authorization: `Bearer ${getToken(realm) ?? ''}` },
+      timeout: 8000,
+    })
+    const body = res.data
+    if (!body || body.code !== 0 || !body.data?.token) {
+      throw new ApiError(body?.message || '登录已过期', body?.code ?? 401, 401)
+    }
+    setToken(realm, body.data.token)
+    return body.data.token
+  })()
+
+  refreshing[realm] = task
+  try {
+    return await task
+  } finally {
+    refreshing[realm] = null
+  }
+}
+
+type RetriableConfig = InternalAxiosRequestConfig & { _retried?: boolean }
+
 function createClient(realm: Realm): AxiosInstance {
   const instance = axios.create({ timeout: 15000 })
 
@@ -43,8 +87,30 @@ function createClient(realm: Realm): AxiosInstance {
 
   instance.interceptors.response.use(
     (res) => res,
-    (error) => {
-      if (error?.response?.status === 401) clearToken(realm)
+    async (error) => {
+      const status = error?.response?.status
+      const config = error?.config as RetriableConfig | undefined
+
+      if (status === 401 && config && !config._retried) {
+        config._retried = true
+        if (getToken(realm)) {
+          try {
+            const fresh = await refresh(realm)
+            config.headers.Authorization = `Bearer ${fresh}`
+            return instance.request(config)
+          } catch {
+            // 刷新失败，按登录失效处理
+          }
+        }
+        clearToken(realm)
+        notifyExpired()
+        return Promise.reject(error)
+      }
+
+      if (status === 401) {
+        clearToken(realm)
+        notifyExpired()
+      }
       return Promise.reject(error)
     },
   )
