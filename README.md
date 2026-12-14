@@ -1,0 +1,244 @@
+# CampusVoice Server · 校园意见反馈平台
+
+[![License: MPL 2.0](https://img.shields.io/badge/License-MPL%202.0-brightgreen.svg)](LICENSE)
+![Java](https://img.shields.io/badge/Java-17-orange)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2-6DB33F)
+
+> 学生提意见 → AI 自动分类/情绪/聚类 → 管理员审核回复 → 学生收到闭环通知。
+
+**CampusVoice** 是一个轻量、低摩擦、有闭环的校园意见收集与处理系统。本项目是其**服务端**：
+负责匿名身份、意见状态机、AI 服务网关、脱敏存储、邮件通知与审计留痕。
+
+---
+
+## 为什么做这个
+
+现有渠道都跑不通"收意见"这件事：
+
+| 渠道 | 问题 |
+|---|---|
+| 辅导员 / 班主任微信 | 职责内事务已超负荷，意见被淹没、无闭环 |
+| 校长信箱 | 层级高、入口隐蔽、处理周期长 |
+| 匿名树洞 / 贴吧 | 无官方背书，无人跟进，容易变成吐槽墙 |
+| 智慧校园平台 | 功能全但重且贵，单点工具用不上 |
+
+痛点很具体：**不知道找谁、提交后石沉大海、同类意见重复提交、怕报复不敢实名、人工分类效率低**。
+本项目的差异化是 **轻量 + AI 自动化 + 闭环反馈**。
+
+---
+
+## 核心设计：人机协同
+
+这是本项目的核心。**AI 只做标准化、可自动化的部分，价值判断与最终措辞交给人。**
+
+### AI 承担
+
+| 任务 | 触发时机 | 出错降级 |
+|---|---|---|
+| 意见文本自动分类（教学/后勤/设施/安全/其他） | 学生提交后 | 置信度 < 70% 标记"待人工确认" |
+| 情绪极性分析（正/负/中性 + 强度） | 学生提交后 | 降级为默认中性 |
+| 相似意见聚类（向量相似度） | 学生提交后 | 降级为关键词精确匹配 |
+| 敏感词检测 | 学生提交后 | 规则引擎 + AI 双保险，只标记不自动下架 |
+| 回复草稿生成（引用历史模板，抑制幻觉） | 管理员点击生成 | 降级为历史模板填充 |
+| 标签自动补全 | 学生输入时 | 降级为静态标签库 |
+
+### 人负责
+
+| 任务 | 说明 |
+|---|---|
+| 最终分类确认 | AI 可能误判（如把"体育课设施问题"归为教学） |
+| 意见价值判断 | 什么该上报、什么该归档，需要业务理解 |
+| 回复最终措辞 | AI 草稿需人工定稿才能发出 |
+| 敏感内容判定 | 负面事实陈述 ≠ 人身攻击，人来判断 |
+| 相似意见合并决策 | 85% 相似度 ≠ 同一件事 |
+
+### AI 可信度保障（每条都有落地实现）
+
+- **人工确认**：AI 分类/情绪旁提供"修改"入口，改前值/改后值/操作人/时间全部入库
+- **交叉校验**：相似意见合并必须人工点"确认合并"才生效
+- **操作留痕**：所有 AI 调用与人工修改写入 `ai_audit_log`，全生命周期可追溯
+- **防幻觉**：生成草稿时 Prompt 约束"参考历史回复模板，不自由发挥"
+- **防误判**：敏感词先标记"待人工审核"，不自动下架
+
+---
+
+## 意见状态机
+
+```
+                  ┌──────────┐
+     提交成功 ──►  │ pending  │ 待审核
+                  └────┬─────┘
+            审核通过 ──┤── 驳回/下架 ──► rejected（已下架）
+                       ▼
+                  ┌──────────┐
+                  │ handling │ 处理中
+                  └────┬─────┘
+            发送回复 ──┤
+                       ▼
+                  ┌──────────┐
+                  │ replied  │ 已回复  ── 学生补充信息 ──► handling
+                  └────┬─────┘
+            确认解决 ──┤
+                       ▼
+                  ┌──────────┐
+                  │  closed  │ 已归档
+                  └──────────┘
+```
+
+状态流转只有管理员可操作，每次流转均落审计日志。
+
+---
+
+## 技术栈
+
+| 层次 | 选型 | 说明 |
+|---|---|---|
+| 语言 / 运行时 | Java 17 | Gradle Toolchain 固定 |
+| 后端框架 | Spring Boot 4.2 | `spring-boot-starter-webmvc` |
+| 持久层 | MyBatis-Plus + MySQL 8 | 参数化查询，禁止 SQL 拼接 |
+| 对象存储 | MinIO（S3 兼容） | 存意见截图，可无缝换对象存储 |
+| 认证 | JWT | 学生匿名 token + 管理员登录 token 两套 |
+| 邮件 | SMTP | 验证码 + 回复通知，不可用时降级 |
+| 前端（另仓） | Vue 3 + Vite + Element Plus + Pinia | 学生端响应式 / 管理端后台 |
+| 构建 | Gradle（含 GraalVM Native 插件） | `gradlew` 已随仓库提供 |
+
+AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大模型供应商**，业务代码不依赖具体厂商。
+
+---
+
+## 安全与隐私
+
+这是面向真实学生的系统，匿名的可信度决定了意见是否有价值。
+
+| 项 | 做法 |
+|---|---|
+| 匿名标识（学号/姓名/手机） | `MaskingService`：SHA-256 + per-user salt，**不可逆** |
+| 邮箱 | `EncryptionService`：AES-256-GCM **可逆**加密（发通知时解密），不落明文 |
+| 管理员密码 | BCrypt |
+| 学生数据可见性 | 只能通过匿名 token 查询自己提交的意见 |
+| 敏感内容 | XSS 过滤（`XssFilter` + HTML 实体转义）、参数化查询防注入 |
+| 防刷 | 验证码 10 分钟有效、同邮箱每日上限 5 条、验证码接口 60s 冷却 |
+| 防爆破 | 管理员登录 5 次失败锁定 30 分钟 |
+
+> 早期草案使用 MD5 + 盐（课堂快速实现），详细设计已升级为 **SHA-256/不可逆 + AES-GCM/可逆** 的分工方案，
+> 相关权衡与遗留项记录在开发文档的技术债清单中。
+
+---
+
+## 快速开始
+
+### 前置要求
+
+- JDK 17+
+- MySQL 8（本地或容器）
+- 可选：MinIO、SMTP 服务（缺失时相关功能走降级路径）
+
+### 构建与运行
+
+```bash
+# 克隆
+git clone https://github.com/zgxhzhr/campus-voice-server.git
+cd campus-voice-server
+
+# 打包
+./gradlew build          # Windows: gradlew.bat build
+
+# 运行
+./gradlew bootRun        # Windows: gradlew.bat bootRun
+```
+
+默认端口 `8080`，配置文件位于 `src/main/resources/application.yaml`。
+数据库连接、AI API Key、邮件与 MinIO 配置均在配置文件中维护，**不硬编码**。
+
+```bash
+# 测试
+./gradlew test
+
+# GraalVM Native 镜像（构建插件已引入）
+./gradlew nativeCompile
+```
+
+> 数据库 DDL（`schema.sql`）与初始化数据（`data.sql`）随详细设计文档一并维护，
+> 在业务模块落地时加入 `src/main/resources/`。
+
+---
+
+## 目录结构（目标形态）
+
+```
+campus-voice-server/
+├── src/main/java/com/campusvoice/
+│   ├── CampusVoiceServerApplication.java   # 启动类
+│   ├── config/          # Security / CORS / AI 供应商 / MinIO
+│   ├── controller/
+│   │   ├── student/     # 学生端接口
+│   │   └── admin/       # 管理员端接口
+│   ├── service/
+│   │   ├── FeedbackService / AdminService / EmailService
+│   │   ├── MaskingService        # SHA-256 + salt（不可逆）
+│   │   ├── EncryptionService     # AES-256-GCM（仅邮箱）
+│   │   └── ai/                   # AiService 网关 + 大模型/降级实现
+│   ├── entity/ mapper/ dto/ vo/
+│   ├── interceptor/     # JwtAuthInterceptor / AuditLogInterceptor
+│   ├── filter/          # XssFilter
+│   └── exception/ util/ constant/
+├── src/main/resources/
+│   ├── application.yaml
+│   ├── schema.sql       # 建表 DDL
+│   └── data.sql         # 初始化数据
+└── build.gradle
+```
+
+---
+
+## API 概览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/v1/auth/send-code` | 发送邮箱验证码 |
+| `POST` | `/api/v1/feedback` | 提交意见（自动触发 AI 分类/情绪/聚类） |
+| `GET` | `/api/v1/feedback/mine` | 我的意见列表（凭匿名 token） |
+| `GET` | `/api/v1/admin/feedback` | 意见列表（按分类/状态/时间/情绪筛选） |
+| `GET` | `/api/v1/admin/feedback/{id}` | 意见详情 + AI 辅助面板 |
+| `PUT` | `/api/v1/admin/feedback/{id}/category` | 修正 AI 分类（写审计） |
+| `POST` | `/api/v1/admin/feedback/{id}/merge` | 合并相似意见 |
+| `POST` | `/api/v1/admin/feedback/{id}/ai-draft` | 生成回复草稿 |
+| `GET` | `/actuator/health` | 健康检查 |
+
+---
+
+## 开发状态与路线图
+
+- [x] 立项调研 / BRD / SRS / 详细设计 / 测试计划 / 部署手册
+- [x] 工程脚手架（Gradle + Spring Boot + 启动类 + 测试骨架）
+- [ ] 数据库建表与实体/Mapper
+- [ ] 匿名身份与 JWT 认证链路
+- [ ] 意见 CRUD 与状态机
+- [ ] `MaskingService` / `EncryptionService` 脱敏与加密
+- [ ] `AiService` 网关（分类 / 情绪 / 聚类 / 草稿 / 敏感词）+ 降级实现
+- [ ] 审计日志拦截器
+- [ ] 邮件通知
+- [ ] 统计面板接口
+- [ ] 前端学生端 / 管理端（独立仓库）
+
+### MVP 明确不做
+
+多级审批与部门流转 · 实时聊天 · 独立移动 App · 点赞/支持 · 校级跨部门分发 · 商业化
+
+---
+
+## 开发文档
+
+配套设计文档（立项、BRD、SRS、DDD、人机协同记录、测试计划、部署手册、技术债）独立维护于
+`campus-voice-docs` 仓库，本文档中的架构与接口均以其为准。
+
+## 贡献
+
+课程项目，暂不接受外部 PR；欢迎通过 Issue 提出意见与建议。
+
+## 许可证
+
+本项目以 **Mozilla Public License 2.0 (MPL-2.0)** 开源，全文见 [LICENSE](LICENSE)。
+
+简言之：你可以自由使用、修改、分发本项目，修改过的**文件**需以 MPL-2.0 同样开源；
+可以与闭源代码组合成更大作品（文件级 copyleft，非项目级）。MPL-2.0 与 GPL/LGPL/AGPL 兼容。
