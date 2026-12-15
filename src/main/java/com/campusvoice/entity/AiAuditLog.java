@@ -13,6 +13,9 @@ public class AiAuditLog {
     private String actionType;
     private String targetField;
     private String aiOutput;
+    /** 人工修改前的值 */
+    private String oldValue;
+    /** 人工修改后的值（或 AI 输出摘要） */
     private String humanInput;
     private String humanAction;
     private Long executedBy;

@@ -35,7 +35,7 @@ jwt:
   refresh-ttl-days: 7
 
 masking:
-  pepper: test-pepper
+  pepper: test-pepper-please-change-0123456789
 
 encryption:
   master-key: YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=
@@ -43,12 +43,22 @@ encryption:
 security:
   verify-code-ttl-minutes: 10
   verify-code-cooldown-seconds: 60
+  verify-code-max-attempts: 5
   daily-submit-limit: 5
   login-max-attempts: 5
   lock-minutes: 30
 
+upload:
+  max-images-per-feedback: 5
+  max-total-size-mb: 25
+
+admin:
+  init-username: admin
+  init-password:
+  init-password-hash:
+
 mail:
-  dev-show-code: true
+  dev-show-code: false
 
 ai:
   enabled: false
@@ -57,6 +67,8 @@ ai:
   base-url:
   model: qwen-plus
   timeout-ms: 5000
+  health-cache-seconds: 60
+  health-backoff-seconds: 30
   prompts:
     classify: test
     emotion: test
@@ -66,12 +78,20 @@ ai:
 minio:
   enabled: false
   endpoint: http://localhost:9000
+  public-url:
   access-key:
   secret-key:
   bucket: campus-voice
+  presign-expiry-seconds: 300
 
 management:
+  health:
+    mail:
+      enabled: false
   endpoints:
     web:
       exposure:
-        include: health,info,ai-health
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

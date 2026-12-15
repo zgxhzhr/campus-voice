@@ -3,6 +3,8 @@
 -- 依据：04_详细设计文档_DDD.md §二
 -- 说明：email_hash 为技术债 TD-5 的落地——加密邮箱无法直接查重，
 --       额外存一份 SHA-256(email+pepper) 哈希专用于查找。
+-- 安全加固（10_后端修改文档）：email_hash 唯一约束、refresh token 轮转版本、
+--       验证码错误次数持久化（attempts）、审计日志区分改前/改后值。
 -- ============================================================
 
 CREATE TABLE IF NOT EXISTS student_user (
@@ -15,10 +17,11 @@ CREATE TABLE IF NOT EXISTS student_user (
     algo_version    VARCHAR(16)  NOT NULL DEFAULT 'v2' COMMENT 'v1=MD5, v2=SHA-256',
     salt            VARCHAR(64)  NOT NULL COMMENT 'per-user 随机盐 64 hex',
     email_verified  TINYINT(1)   NOT NULL DEFAULT 1,
+    token_version   INT          NOT NULL DEFAULT 0 COMMENT 'refresh token 轮转版本',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_anonymous_id (anonymous_id),
-    INDEX idx_email_hash (email_hash)
+    UNIQUE KEY uk_email_hash (email_hash)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生用户（脱敏存储 v2）';
 
 CREATE TABLE IF NOT EXISTS admin_user (
@@ -30,6 +33,7 @@ CREATE TABLE IF NOT EXISTS admin_user (
     locked          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '5次失败后锁定30分钟',
     locked_until    DATETIME     NULL,
     failed_attempts INT          NOT NULL DEFAULT 0,
+    token_version   INT          NOT NULL DEFAULT 0 COMMENT 'refresh token 轮转版本',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='管理员账号';
@@ -91,7 +95,8 @@ CREATE TABLE IF NOT EXISTS ai_audit_log (
     action_type     VARCHAR(32) NOT NULL COMMENT 'CLASSIFY/EMOTION/SIMILAR/DRAFT/MODIFY_*',
     target_field    VARCHAR(64) NULL COMMENT '修改的字段',
     ai_output       JSON        NULL COMMENT 'AI 原始输出',
-    human_input     VARCHAR(128) NULL COMMENT '人工修改后的值',
+    old_value       VARCHAR(512) NULL COMMENT '人工修改前的值',
+    human_input     VARCHAR(1024) NULL COMMENT '人工修改后的值',
     human_action    VARCHAR(16) NOT NULL DEFAULT 'CONFIRMED' COMMENT 'CONFIRMED/MODIFIED/DISMISSED',
     executed_by     BIGINT      NULL COMMENT '操作人（管理员ID或系统）',
     ai_provider     VARCHAR(32) NULL COMMENT '大模型供应商',
@@ -109,7 +114,8 @@ CREATE TABLE IF NOT EXISTS ai_audit_log (
 CREATE TABLE IF NOT EXISTS email_code (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY,
     email_hash      VARCHAR(128) NOT NULL COMMENT '邮箱哈希',
-    code_hash       VARCHAR(128) NOT NULL COMMENT '验证码哈希（不明文存）',
+    code_hash       VARCHAR(128) NOT NULL COMMENT '验证码 HMAC-SHA256 哈希（不明文存）',
+    attempts        INT          NOT NULL DEFAULT 0 COMMENT '连续校验失败次数（持久化，多实例共享）',
     expires_at      DATETIME     NOT NULL,
     used            TINYINT(1)   NOT NULL DEFAULT 0,
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,

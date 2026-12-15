@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.campusvoice.constant.*;
 import com.campusvoice.dto.*;
 import com.campusvoice.entity.*;
+import com.campusvoice.event.ReplyCreatedEvent;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.interceptor.AuthContext;
@@ -18,21 +19,38 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * 意见核心服务（F-B2）：提交（含 AI 链）、我的意见、详情、状态流转、回复、合并。
  * 所有写操作带事务；学生身份从 AuthContext 取，杜绝越权。
+ *
+ * 修复（10_后端修改文档 P0-5/P1-1/P1-2/P1-3/P1-4/P1-7/P1-9/P1-10/P2-3）：
+ * - 先插入意见获得 feedbackId，再在事务外调用 AI 并回填字段/写审计，AI HTTP 不再占用事务；
+ * - AI 输出入库前再次限制范围（置信度/强度 clamp 到 [0,1]，情绪白名单）；
+ * - 提交限频在事务内对当前学生行加锁（select ... for update）后计数，每日上限读取配置且避免并发绕过；
+ * - 显式 tagId 必须存在（400），为 null 时走 AI 分类；
+ * - 原文入库/输出，不做 HTML 写时转义（由前端输出编码）；
+ * - 回复邮件通过事务提交后事件发送，异常不回滚回复；AI 草稿取同分类其他意见的历史管理员回复；
+ * - 合并校验目标/源状态与去重，先全部校验再更新；removeImage 校验归属并同步删除对象存储。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class FeedbackService {
+
+    private static final int MAX_FLAGGED_LEN = 255;
 
     private final FeedbackMapper feedbackMapper;
     private final FeedbackReplyMapper replyMapper;
@@ -41,72 +59,102 @@ public class FeedbackService {
     private final StudentUserMapper studentMapper;
     private final AiGateway aiGateway;
     private final StateMachine stateMachine;
-    private final EmailService emailService;
-    private final MaskingService maskingService;
+    private final UploadService uploadService;
+    private final TransactionTemplate transactionTemplate;
+    private final ApplicationEventPublisher eventPublisher;
 
-    @Value("${minio.public-url:${minio.endpoint:http://localhost:9000}}") private String minioPublicUrl;
-    @Value("${minio.bucket:campus-voice}") private String minioBucket;
+    @Value("${security.daily-submit-limit:5}") private int dailySubmitLimit;
 
-    /** 学生提交意见：AI 分类/情绪/敏感词 -> 入库 -> 返回 */
-    @Transactional
+    /**
+     * 学生提交意见：
+     * 1) 事务内（学生行锁）限频计数 + 插入 PENDING 意见；
+     * 2) 事务外调用 AI 分类/情绪/敏感词（自动降级），按 feedbackId 写审计；
+     * 3) 回填 AI 字段并返回。
+     */
     public Feedback submit(SubmitFeedbackRequest req) {
         AuthContext.requireStudent();
         Long studentId = AuthContext.userId();
         ValidationUtil.requireTitle(req.getTitle());
         ValidationUtil.requireContent(req.getContent());
-
-        // 频率限制：同学生每日 5 条
-        long todayCount = feedbackMapper.selectCount(new LambdaQueryWrapper<Feedback>()
-                .eq(Feedback::getStudentId, studentId)
-                .ge(Feedback::getCreatedAt, java.time.LocalDate.now().atStartOfDay()));
-        if (todayCount >= 5) {
-            long retryAfter = Math.max(1, java.time.Duration.between(java.time.LocalDateTime.now(),
-                    java.time.LocalDate.now().plusDays(1).atStartOfDay()).getSeconds());
-            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "每日最多提交 5 条意见", retryAfter);
+        if (req.getTagId() != null && tagMapper.selectById(req.getTagId()) == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "分类标签不存在");
         }
 
-        String content = ValidationUtil.escapeHtml(req.getContent());
-        String title = ValidationUtil.escapeHtml(req.getTitle());
+        final String title = req.getTitle();
+        final String content = req.getContent();
+        final Integer explicitTagId = req.getTagId();
 
-        Feedback fb = new Feedback();
-        fb.setStudentId(studentId);
-        fb.setTitle(title);
-        fb.setContent(content);
-        fb.setStatus(FeedbackStatus.PENDING.name());
-        fb.setDeleted(false);
+        // 事务 1：限频 + 插入，短事务快速提交，AI 网络调用不在事务内
+        Feedback fb = transactionTemplate.execute(status -> {
+            // 行锁串行化同一学生的并发提交，避免并发绕过每日上限
+            studentMapper.selectByIdForUpdate(studentId);
+            LocalDateTime now = LocalDateTime.now();
+            long todayCount = feedbackMapper.selectCount(new LambdaQueryWrapper<Feedback>()
+                    .eq(Feedback::getStudentId, studentId)
+                    .ge(Feedback::getCreatedAt, LocalDate.now().atStartOfDay()));
+            if (todayCount >= dailySubmitLimit) {
+                long retryAfter = Math.max(1, Duration.between(now,
+                        LocalDate.now().plusDays(1).atStartOfDay()).getSeconds());
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                        "每日最多提交 " + dailySubmitLimit + " 条意见", retryAfter);
+            }
+            Feedback row = new Feedback();
+            row.setStudentId(studentId);
+            row.setTitle(title);
+            row.setContent(content);
+            row.setTagId(explicitTagId);
+            row.setStatus(FeedbackStatus.PENDING.name());
+            row.setDeleted(false);
+            feedbackMapper.insert(row);
+            return row;
+        });
+        if (fb == null) throw new BizException(ErrorCode.INTERNAL, "意见提交失败，请稍后重试");
 
-        // AI 链路（带降级与审计）
-        ClassificationResult cls = aiGateway.classify(title + " " + content, null);
-        EmotionResult emo = aiGateway.analyzeEmotion(content, null);
-        List<String> sensitive = aiGateway.detectSensitive(content, null);
+        // 事务外 AI 链路（失败自动降级，审计带真实 feedbackId）
+        Long feedbackId = fb.getId();
+        try {
+            ClassificationResult cls = null;
+            if (explicitTagId == null) {
+                cls = aiGateway.classify(title + " " + content, feedbackId);
+            }
+            EmotionResult emo = aiGateway.analyzeEmotion(content, feedbackId);
+            List<String> sensitive = aiGateway.detectSensitive(content, feedbackId);
 
-        if (req.getTagId() != null) {
-            fb.setTagId(req.getTagId());
-        } else if ("UNCERTAIN".equals(cls.category())) {
-            fb.setTagId(null); // 待人工确认
-        } else {
-            fb.setTagId(TagConstant.idByName(cls.category()));
+            if (cls != null) {
+                String category = cls.category();
+                if ("UNCERTAIN".equals(category) || !isAllowedCategory(category)) {
+                    fb.setTagId(null); // 待人工确认
+                } else {
+                    fb.setTagId(TagConstant.idByName(category));
+                }
+                fb.setAiConfidence(clampDecimal(cls.confidence()));
+            }
+            if (emo != null) {
+                fb.setEmotion(normalizePolarity(emo.polarity()));
+                fb.setEmotionScore(clampDecimal(emo.intensity()));
+            }
+            String flagged = joinFlagged(sensitive);
+            if (flagged != null) fb.setAiFlagged(flagged);
+            feedbackMapper.updateById(fb);
+        } catch (Exception e) {
+            // AI 字段回填失败不否定已成功落库的意见，记录 ERROR 便于排查
+            log.error("意见已提交但 AI 字段回填失败 id={}", feedbackId, e);
         }
-        fb.setAiConfidence(BigDecimal.valueOf(cls.confidence()));
-        fb.setEmotion(emo.polarity());
-        fb.setEmotionScore(BigDecimal.valueOf(emo.intensity()));
-        if (!sensitive.isEmpty()) fb.setAiFlagged(String.join(",", sensitive));
-
-        feedbackMapper.insert(fb);
-        log.info("意见提交成功 id={} studentId={} tag={} emotion={}", fb.getId(), studentId, fb.getTagId(), fb.getEmotion());
+        log.info("意见提交成功 id={} studentId={} tag={} emotion={}", feedbackId, studentId, fb.getTagId(), fb.getEmotion());
         return fb;
     }
 
     /** 我的意见列表（凭匿名 token） */
     public IPage<Feedback> mine(int page, int size) {
         AuthContext.requireStudent();
+        ValidationUtil.requirePage(page, size);
         return feedbackMapper.selectPage(new Page<>(page, size),
                 new LambdaQueryWrapper<Feedback>()
                         .eq(Feedback::getStudentId, AuthContext.userId())
                         .orderByDesc(Feedback::getCreatedAt));
     }
 
-    /** 意见详情（学生只能看自己的；管理员看全部），带图片列表（问题清单 A1） */
+    /** 意见详情（学生只能看自己的；管理员看全部），带图片列表（返回短时效预签名/可访问 URL） */
     public FeedbackDetailVO detail(Long id) {
         Feedback fb = feedbackMapper.selectById(id);
         if (fb == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
@@ -118,24 +166,26 @@ public class FeedbackService {
         }
         FeedbackDetailVO vo = new FeedbackDetailVO();
         BeanUtils.copyProperties(fb, vo);
-        vo.setImages(toImageVOs(imageMapper.selectList(new LambdaQueryWrapper<FeedbackImage>()
+        List<FeedbackImage> images = imageMapper.selectList(new LambdaQueryWrapper<FeedbackImage>()
                 .eq(FeedbackImage::getFeedbackId, id)
-                .orderByAsc(FeedbackImage::getCreatedAt))));
+                .orderByAsc(FeedbackImage::getCreatedAt));
+        vo.setImages(toImageVOs(images));
         return vo;
     }
 
-    /** FeedbackImage -> ImageVO，把内部 minioPath 转成可访问 URL */
+    /** FeedbackImage -> ImageVO，把内部 minioPath 转成可访问 URL（私有桶为短时效预签名 URL） */
     private List<ImageVO> toImageVOs(List<FeedbackImage> rows) {
         List<ImageVO> out = new ArrayList<>();
-        String base = minioPublicUrl.replaceAll("/+$", "");
+        if (rows == null) return out;
         for (FeedbackImage img : rows) {
+            if (img == null) continue;
             ImageVO iv = new ImageVO();
             iv.setId(img.getId());
             iv.setFileName(img.getFileName());
             iv.setFileSize(img.getFileSize());
             iv.setMimeType(img.getMimeType());
             iv.setCreatedAt(img.getCreatedAt());
-            iv.setUrl(base + "/" + minioBucket + "/" + img.getMinioPath());
+            if (uploadService != null) iv.setUrl(uploadService.toAccessUrl(img.getMinioPath()));
             out.add(iv);
         }
         return out;
@@ -152,26 +202,29 @@ public class FeedbackService {
     /** 学生补充信息：已回复状态下追加，状态回退 HANDLING */
     @Transactional
     public void supplement(Long id, String content) {
+        AuthContext.requireStudent();
+        ValidationUtil.requireReply(content);
         Feedback fb = detail(id);
         if (!FeedbackStatus.REPLIED.name().equals(fb.getStatus())) {
-            throw new BizException("仅已回复的意见可补充信息");
+            throw new BizException(ErrorCode.BAD_REQUEST, "仅已回复的意见可补充信息");
         }
-        appendReply(id, "STUDENT", ValidationUtil.escapeHtml(content), "MANUAL", null);
+        appendReply(id, "STUDENT", content, "MANUAL", null);
         fb.setStatus(FeedbackStatus.HANDLING.name());
         feedbackMapper.updateById(fb);
     }
 
-    /** 管理员发送最终回复：状态 -> REPLIED + 邮件通知 */
+    /** 管理员发送最终回复：状态 -> REPLIED；邮件通知在事务提交后发送（异常不回滚回复） */
     @Transactional
     public void replyAsAdmin(Long id, String content, String replyType, String aiDraftRef) {
+        ValidationUtil.requireReply(content);
         Feedback fb = getForAdmin(id);
-        appendReply(id, "ADMIN", ValidationUtil.escapeHtml(content), replyType, aiDraftRef);
+        appendReply(id, "ADMIN", content, replyType, aiDraftRef);
         stateMachine.assertTransition(fb.getStatus(), FeedbackStatus.REPLIED.name());
         fb.setStatus(FeedbackStatus.REPLIED.name());
         feedbackMapper.updateById(fb);
-
-        StudentUser user = studentMapper.selectById(fb.getStudentId());
-        if (user != null) emailService.notifyReply(user, fb.getTitle());
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(new ReplyCreatedEvent(id, fb.getStudentId(), fb.getTitle()));
+        }
     }
 
     /** 管理员状态流转 */
@@ -190,32 +243,41 @@ public class FeedbackService {
     @Transactional
     public void changeTag(Long id, Integer tagId) {
         Feedback fb = getForAdmin(id);
-        if (tagId == null || tagMapper.selectById(tagId) == null) throw new BizException("无效的分类标签");
-        Integer old = fb.getTagId();
+        if (tagId == null || tagMapper.selectById(tagId) == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "无效的分类标签");
+        }
+        String old = fb.getTagId() == null ? null : String.valueOf(fb.getTagId());
         fb.setTagId(tagId);
         feedbackMapper.updateById(fb);
-        aiGateway.auditManual(AuditAction.MODIFY_TAG, id, "tagId", String.valueOf(old), String.valueOf(tagId), AuthContext.userId());
+        aiGateway.auditManual(AuditAction.MODIFY_TAG, id, "tagId", old, String.valueOf(tagId), AuthContext.userId());
     }
 
     /** 管理员修正情绪（写审计） */
     @Transactional
     public void changeEmotion(Long id, String emotion) {
         Feedback fb = getForAdmin(id);
-        try { Emotion.valueOf(emotion); } catch (Exception e) { throw new BizException("无效的情绪值"); }
+        try { Emotion.valueOf(emotion); } catch (Exception e) { throw new BizException(ErrorCode.BAD_REQUEST, "无效的情绪值"); }
         String old = fb.getEmotion();
         fb.setEmotion(emotion);
         feedbackMapper.updateById(fb);
         aiGateway.auditManual(AuditAction.MODIFY_EMOTION, id, "emotion", old, emotion, AuthContext.userId());
     }
 
-    /** 生成 AI 回复草稿（引用历史同类回复） */
+    /** 生成 AI 回复草稿：参考同分类其他意见的历史管理员回复（最多 5 条，去重并截断） */
     public String aiDraft(Long id) {
         Feedback fb = getForAdmin(id);
-        List<String> history = replyMapper.selectList(new LambdaQueryWrapper<FeedbackReply>()
-                        .eq(FeedbackReply::getFeedbackId, id)
-                        .eq(FeedbackReply::getSenderRole, "ADMIN")
-                        .last("LIMIT 5"))
-                .stream().map(FeedbackReply::getReplyContent).collect(Collectors.toList());
+        List<String> history = List.of();
+        if (fb.getTagId() != null) {
+            List<String> rows = replyMapper.selectHistoryAdminRepliesByTag(fb.getTagId(), id, 20);
+            if (rows != null) {
+                history = rows.stream()
+                        .filter(s -> s != null && !s.isBlank())
+                        .map(s -> s.length() > 200 ? s.substring(0, 200) : s)
+                        .distinct()
+                        .limit(5)
+                        .collect(Collectors.toList());
+            }
+        }
         return aiGateway.generateReplyDraft(fb.getTitle() + " " + fb.getContent(), history, id);
     }
 
@@ -242,25 +304,44 @@ public class FeedbackService {
         return out;
     }
 
-    /** 合并相似意见：源意见 -> MERGED，指向主意见（人工确认后生效） */
+    /** 合并相似意见：目标与源均须为 PENDING/HANDLING；源去重；先全部校验成功再统一更新 */
     @Transactional
     public void merge(Long id, List<Long> sourceIds) {
         Feedback target = getForAdmin(id);
-        if (sourceIds == null || sourceIds.isEmpty()) throw new BizException("请选择要合并的意见");
+        if (!FeedbackStatus.PENDING.name().equals(target.getStatus())
+                && !FeedbackStatus.HANDLING.name().equals(target.getStatus())) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "仅待处理或处理中的意见可以合并，当前状态: " + target.getStatus());
+        }
+        if (sourceIds == null || sourceIds.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请选择要合并的意见");
+        }
+        // 去重并保持顺序
+        LinkedHashSet<Long> uniqueIds = new LinkedHashSet<>();
         for (Long sid : sourceIds) {
-            if (sid == null) throw new BizException("源意见 ID 不能为空");
-            if (sid.equals(id)) throw new BizException("不能将意见合并到自身");
+            if (sid == null) throw new BizException(ErrorCode.BAD_REQUEST, "源意见 ID 不能为空");
+            if (sid.equals(id)) throw new BizException(ErrorCode.BAD_REQUEST, "不能将意见合并到自身");
+            uniqueIds.add(sid);
+        }
+        List<Feedback> sources = new ArrayList<>();
+        for (Long sid : uniqueIds) {
             Feedback src = feedbackMapper.selectById(sid);
             if (src == null) throw new BizException(ErrorCode.NOT_FOUND, "源意见不存在: " + sid);
             if (!FeedbackStatus.PENDING.name().equals(src.getStatus())
                     && !FeedbackStatus.HANDLING.name().equals(src.getStatus())) {
-                throw new BizException("仅待处理或处理中的意见可以合并，当前状态: " + src.getStatus());
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "仅待处理或处理中的意见可以合并，当前状态: " + src.getStatus());
             }
+            sources.add(src);
+        }
+        List<Long> mergedIds = new ArrayList<>();
+        for (Feedback src : sources) {
             src.setMergedFromId(id);
             src.setStatus(FeedbackStatus.MERGED.name());
             feedbackMapper.updateById(src);
+            mergedIds.add(src.getId());
         }
-        aiGateway.auditManual(AuditAction.MERGE, id, "mergedFrom", null, String.valueOf(sourceIds), AuthContext.userId());
+        aiGateway.auditManual(AuditAction.MERGE, id, "mergedFrom", null, mergedIds.toString(), AuthContext.userId());
     }
 
     /** 下架敏感意见 */
@@ -275,10 +356,23 @@ public class FeedbackService {
                 reason == null || reason.isBlank() ? "REJECTED" : "REJECTED:" + reason, AuthContext.userId());
     }
 
-    /** 删除图片记录（MinIO 不可用时仅删 DB 记录） */
+    /**
+     * 删除图片记录：校验图片存在、所属意见存在，仅意见所有者（学生）或管理员可删；
+     * 同步删除 MinIO 对象（失败只告警）。
+     */
     @Transactional
     public void removeImage(Long imageId) {
+        FeedbackImage img = imageMapper.selectById(imageId);
+        if (img == null) throw new BizException(ErrorCode.NOT_FOUND, "图片不存在");
+        Feedback fb = feedbackMapper.selectById(img.getFeedbackId());
+        if (fb == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
+        boolean owner = AuthContext.isStudent() && AuthContext.userId() != null
+                && AuthContext.userId().equals(fb.getStudentId());
+        if (!owner && !AuthContext.isAdmin()) {
+            throw new BizException(ErrorCode.FORBIDDEN, "无权删除该图片");
+        }
         imageMapper.deleteById(imageId);
+        if (uploadService != null) uploadService.deleteObjectQuietly(img.getMinioPath());
     }
 
     private Feedback getForAdmin(Long id) {
@@ -296,6 +390,40 @@ public class FeedbackService {
         row.setReplyType(type);
         row.setAiDraftRef(ref);
         replyMapper.insert(row);
+    }
+
+    private static boolean isAllowedCategory(String category) {
+        return "教学".equals(category) || "后勤".equals(category) || "设施".equals(category)
+                || "安全".equals(category) || "其他".equals(category);
+    }
+
+    /** 情绪白名单：非法值统一降级为 NEUTRAL，避免污染统计 */
+    private static String normalizePolarity(String polarity) {
+        if (polarity == null) return Emotion.NEUTRAL.name();
+        String p = polarity.trim().toUpperCase(Locale.ROOT);
+        return switch (p) {
+            case "POSITIVE" -> Emotion.POSITIVE.name();
+            case "NEGATIVE" -> Emotion.NEGATIVE.name();
+            default -> Emotion.NEUTRAL.name();
+        };
+    }
+
+    private static BigDecimal clampDecimal(double value) {
+        if (!Double.isFinite(value)) return BigDecimal.ZERO;
+        double v = Math.max(0.0, Math.min(1.0, value));
+        return BigDecimal.valueOf(v).setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    private static String joinFlagged(List<String> sensitive) {
+        if (sensitive == null || sensitive.isEmpty()) return null;
+        String joined = sensitive.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .map(String::trim)
+                .distinct()
+                .limit(20)
+                .collect(Collectors.joining(","));
+        if (joined.isEmpty()) return null;
+        return joined.length() > MAX_FLAGGED_LEN ? joined.substring(0, MAX_FLAGGED_LEN) : joined;
     }
 
     /** 中文简单分词：按 2 字滑窗（MVP 降级方案） */

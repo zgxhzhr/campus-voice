@@ -10,6 +10,7 @@ import com.campusvoice.interceptor.AuthContext;
 import com.campusvoice.mapper.FeedbackMapper;
 import com.campusvoice.service.FeedbackService;
 import com.campusvoice.service.ai.dto.SimilarFeedback;
+import com.campusvoice.util.ValidationUtil;
 import com.campusvoice.vo.ApiResponse;
 import com.campusvoice.vo.FeedbackDetailVO;
 import com.campusvoice.vo.PageVO;
@@ -37,6 +38,7 @@ public class AdminFeedbackController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String emotion) {
         AuthContext.requireAdmin();
+        ValidationUtil.requirePage(page, size);
         IPage<Feedback> result = feedbackMapper.selectPage(new Page<>(page, size),
                 new LambdaQueryWrapper<Feedback>()
                         .eq(tagId != null, Feedback::getTagId, tagId)

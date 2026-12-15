@@ -22,8 +22,11 @@ public interface FeedbackMapper extends BaseMapper<Feedback> {
     @Select("SELECT status, COUNT(*) AS cnt FROM feedback WHERE deleted=0 GROUP BY status")
     List<Map<String, Object>> countByStatus();
 
-    @Select("SELECT ROUND(AVG(TIMESTAMPDIFF(HOUR, f.created_at, r.created_at)), 2) AS avg_hours " +
+    /** 按每条意见的首次管理员回复时间计算平均处理时效（避免多条回复重复计数） */
+    @Select("SELECT ROUND(AVG(TIMESTAMPDIFF(HOUR, t.created_at, t.first_reply_at)), 2) AS avg_hours " +
+            "FROM (SELECT f.id, f.created_at, MIN(r.created_at) AS first_reply_at " +
             "FROM feedback f JOIN feedback_reply r ON r.feedback_id=f.id AND r.sender_role='ADMIN' " +
-            "WHERE f.deleted=0 AND f.status IN ('REPLIED','CLOSED')")
+            "WHERE f.deleted=0 AND f.status IN ('REPLIED','CLOSED') " +
+            "GROUP BY f.id, f.created_at) t")
     List<Map<String, Object>> avgProcessHours();
 }

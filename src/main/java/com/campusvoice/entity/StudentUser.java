@@ -17,6 +17,8 @@ public class StudentUser {
     private String algoVersion;
     private String salt;
     private Boolean emailVerified;
+    /** refresh token 轮转版本：每次刷新自增，旧 refresh token 立即失效 */
+    private Integer tokenVersion;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

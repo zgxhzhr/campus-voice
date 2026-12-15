@@ -131,12 +131,13 @@ AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大�
 | 邮箱 | `EncryptionService`：AES-256-GCM **可逆**加密（发通知时解密），不落明文 |
 | 管理员密码 | BCrypt |
 | 学生数据可见性 | 只能通过匿名 token 查询自己提交的意见 |
-| 敏感内容 | XSS 过滤（`XssFilter` + HTML 实体转义）、参数化查询防注入 |
-| 防刷 | 验证码 10 分钟有效、同邮箱每日上限 5 条、验证码接口 60s 冷却 |
-| 防爆破 | 管理员登录 5 次失败锁定 30 分钟 |
+| 敏感内容 | 参数/Header 过滤（`XssFilter`）、参数化查询防注入；后端原样存储文本，XSS 由前端输出编码负责 |
+| 防刷 | 验证码 10 分钟有效、单验证码最多错误 5 次即作废（次数持久化于 `email_code.attempts`）、同邮箱每日提交上限可配置（默认 5 条）、验证码接口 60s 冷却 |
+| 防爆破 | 管理员登录 5 次失败锁定 30 分钟（原子 SQL 计数，事务异常不回滚）；refresh token 单次使用并轮转（`token_version` 可吊销） |
+| 图片 | 上传按魔数仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG 与伪装文件）、单张 ≤5MB、每单最多 5 张/累计 25MB；私有 bucket 下详情返回短时效预签名 URL |
+| AI 审计 | 所有 AI 调用与人工修改写 `ai_audit_log`（`feedback_id`、`old_value`、`executed_by` 等完整留痕，写入失败重试并 ERROR 告警） |
 
-> 注：登录失败锁定、验证码错误作废与审计留痕当前存在事务回滚/字段缺失缺陷，
-> 修复要求与验收标准见 [10 后端修改文档](docs/10_后端修改文档.md)。
+> 代码审查与前端联调发现的阻断/高危问题已按 [10 后端修改文档](docs/10_后端修改文档.md)（BACKEND-FIX-v1.0）全部修复，回归测试见 `src/test/`（49 项全通过）。
 
 > 早期草案使用 MD5 + 盐（课堂快速实现），详细设计已升级为 **SHA-256/不可逆 + AES-GCM/可逆** 的分工方案，
 > 相关权衡与遗留项记录在开发文档的技术债清单中。
@@ -176,9 +177,14 @@ JWT_SECRET=至少32字节随机字符串
 MASKING_PEPPER=脱敏固定盐
 ENCRYPTION_MASTER_KEY=Base64编码的32字节AES密钥
 SQL_INIT_MODE=always          # 仅首次启动建表与初始化，之后改为 never
-MAIL_DEV_SHOW_CODE=false      # 生产必须关闭验证码回显
+MAIL_DEV_SHOW_CODE=false      # 生产必须关闭验证码回显（默认 false；仅 dev profile 显式开启才回显）
+ADMIN_INIT_PASSWORD=至少8位的初始管理员密码   # 首次启动且 admin_user 为空时创建 admin 账号；也可用 ADMIN_INIT_PASSWORD_HASH 传 BCrypt 哈希
+# 可选：ADMIN_INIT_USERNAME=admin
 # 可选：CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+# 可选：MINIO_PUBLIC_URL=https://cdn.example.com  MINIO_PRESIGN_EXPIRY_SECONDS=300
 ```
+
+> 不再预置 `admin/admin123` 默认账号：`data.sql` 仅保留分类标签，管理员由 `AdminInitializer` 在表为空时按环境变量创建；未配置密码则跳过并打印 WARN。
 
 ```bash
 # 测试
@@ -231,7 +237,7 @@ campus-voice/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `POST` | `/api/v1/student/auth/send-code` | 发送邮箱验证码（SMTP 不可用时 dev 降级返回 devCode） |
+| `POST` | `/api/v1/student/auth/send-code` | 发送邮箱验证码（SMTP 失败返回 503；仅 dev profile 显式开启才回显 `devCode`） |
 | `POST` | `/api/v1/student/auth/verify-code` | 验证码校验 → 返回匿名 token + refreshToken |
 | `POST` | `/api/v1/student/auth/refresh-token` | 刷新 token |
 | `POST` | `/api/v1/student/feedback` | 提交意见（自动触发 AI 分类/情绪/敏感词） |
@@ -239,7 +245,7 @@ campus-voice/
 | `GET` | `/api/v1/student/feedback/{id}` | 意见详情（含 `images`；回复历史另调 `/replies`） |
 | `POST` | `/api/v1/student/feedback/{id}/reply` | 学生补充反馈 |
 | `GET` | `/api/v1/student/tags/suggest` | AI 标签补全 |
-| `POST` | `/api/v1/student/feedback/{id}/upload` | 图片上传（MinIO，未配置时降级） |
+| `POST` | `/api/v1/student/feedback/{id}/upload` | 图片上传（字段 `file`；魔数校验、最多 5 张/累计 25MB，MinIO 未配置返回 503） |
 
 **公共**
 
@@ -270,8 +276,8 @@ campus-voice/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| `GET` | `/actuator/health` | 健康检查 |
-| `GET` | `/actuator/ai-health` | AI 网关健康与当前 provider |
+| `GET` | `/actuator/health` | 健康检查（不暴露内部细节） |
+| `GET` | `/actuator/ai-health` | AI 网关缓存健康状态与当前 provider（仅管理员 Bearer token 可访问） |
 
 ---
 
@@ -284,12 +290,12 @@ campus-voice/
 - [x] 意见 CRUD 与状态机（提交 / 回复 / 合并 / 下架 / 状态流转）
 - [x] `MaskingService` / `EncryptionService` 脱敏与加密
 - [x] `AiService` 网关（分类 / 情绪 / 聚类 / 草稿 / 敏感词 / 标签补全）+ 降级实现 + 审计留痕
-- [ ] 审计日志修复与补全（当前改前值/操作人丢失、超长写入被吞，见 10）
-- [x] 邮件通知（SMTP 不可用自动降级，dev 环境回显验证码）
-- [x] 统计面板接口（分类/情绪/状态聚合 + 处理时效）
-- [x] 图片上传 MinIO 实连（`UploadService` 支持 SigV4；前端提交后逐张上传并在详情展示）
+- [x] 审计日志修复与补全（改前值/操作人/feedbackId 完整留痕，超长字段截断 + 重试，见 10）
+- [x] 邮件通知（SMTP 失败返回 503 并清理记录；仅 dev profile 显式开启才回显验证码；回复通知事务提交后发送）
+- [x] 统计面板接口（分类/情绪/状态聚合 + 处理时效首次回复去重口径）
+- [x] 图片上传 MinIO 实连（魔数校验 + 数量/大小限制 + SigV4 + 预签名 URL；前端提交后逐张上传并在详情展示）
 - [x] 前端学生端 / 管理端（同仓 `web/`，Vue 3 + Vite + Element Plus + Pinia）
-- [ ] 后端安全与数据完整性修复（见 [10 后端修改文档](docs/10_后端修改文档.md)）
+- [x] 后端安全与数据完整性修复（[10 后端修改文档](docs/10_后端修改文档.md) P0-1~P2-6 全部完成，49 项回归测试通过）
 
 ### MVP 明确不做
 
@@ -311,7 +317,7 @@ campus-voice/
 | [06 测试计划与用例](docs/06_测试计划与用例.md) | 测试策略、核心用例与通过标准 |
 | [07 部署手册](docs/07_部署手册.md) | 环境依赖、构建启动、内网穿透、排障 |
 | [08 前后端接口对接契约](docs/08_前后端接口对接契约.md) | 响应包/错误码/分页/枚举/图片上传的前端对接约定（前端必读） |
-| [10 后端修改文档](docs/10_后端修改文档.md) | 后端待修复问题、修复方案与验收标准（使项目可上线使用） |
+| [10 后端修改文档](docs/10_后端修改文档.md) | 前端联调后后端修复清单（P0/P1/P2）及完成记录（BACKEND-FIX-v1.0） |
 | [99 技术债与改进方向](docs/99_技术债与改进方向.md) | 已知妥协、升级路径与答辩口径 |
 
 文档索引、阅读顺序，以及「改代码时该同步哪份文档」的对照表见 **[docs/README.md](docs/README.md)**。

@@ -34,10 +34,10 @@ spring:
           timeout: 5000
           writetimeout: 5000
 
+# 不打印 SQL 参数（意见正文、邮箱密文/哈希等敏感信息不得进入日志）
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
   global-config:
     db-config:
       id-type: auto
@@ -70,9 +70,20 @@ security:
   login-max-attempts: 5
   lock-minutes: 30
 
-# ---- 邮箱验证码降级：SMTP 不可用时开发环境直接展示验证码 ----
+# ---- 上传限制 ----
+upload:
+  max-images-per-feedback: 5
+  max-total-size-mb: 25
+
+# ---- 初始管理员（仅 admin_user 为空时由 AdminInitializer 创建；不配置则不创建）----
+admin:
+  init-username: ${ADMIN_INIT_USERNAME:admin}
+  init-password: ${ADMIN_INIT_PASSWORD:}
+  init-password-hash: ${ADMIN_INIT_PASSWORD_HASH:}
+
+# ---- 邮箱验证码降级：仅 dev profile 且显式开启时才回显验证码，生产必须为 false ----
 mail:
-  dev-show-code: ${MAIL_DEV_SHOW_CODE:true}
+  dev-show-code: ${MAIL_DEV_SHOW_CODE:false}
 
 # ---- AI 配置 ----
 ai:
@@ -82,6 +93,8 @@ ai:
   base-url: ${AI_BASE_URL:}
   model: ${AI_MODEL:qwen-plus}
   timeout-ms: 5000
+  health-cache-seconds: 60
+  health-backoff-seconds: 30
   prompts:
     classify: |
       你是一个校园意见分类助手。请将学生意见归入【教学、后勤、设施、安全、其他】五类之一。
@@ -105,24 +118,26 @@ cors:
   allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
 
 # ---- MinIO（可选，缺失时图片功能降级）----
+# 生产建议使用私有 bucket：详情接口返回短时效预签名 GET URL（有效期见 presign-expiry-seconds）
 minio:
   enabled: ${MINIO_ENABLED:false}
   endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
-  # 图片对外访问域名（不带 bucket 路径）；未配置时回退到 endpoint。生产建议指向公开读域名或 CDN
+  # 仅当未配置访问密钥（公开只读桶）时用于拼直链；生产私有桶请留空
   public-url: ${MINIO_PUBLIC_URL:}
   access-key: ${MINIO_ACCESS_KEY:}
   secret-key: ${MINIO_SECRET_KEY:}
   bucket: ${MINIO_BUCKET:campus-voice}
+  presign-expiry-seconds: ${MINIO_PRESIGN_EXPIRY_SECONDS:300}
 
 # ---- Actuator ----
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,ai-health
+        include: health,info
   endpoint:
     health:
-      show-details: always
+      show-details: never
 
 logging:
   level:

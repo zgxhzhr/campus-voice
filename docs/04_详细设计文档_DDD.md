@@ -161,15 +161,17 @@ CREATE TABLE student_user (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '自增主键',
     anonymous_id    VARCHAR(128) NOT NULL UNIQUE COMMENT 'SHA-256(student_id + per-user salt) 哈希；v1=MD5, v2=SHA-256',
     nickname_hash   VARCHAR(128) NOT NULL COMMENT 'SHA-256(昵称 + per-user salt) 哈希；展示时一律"同学A"',
-    email_cipher    VARCHAR(512) NOT NULL UNIQUE COMMENT 'AES-256-GCM 加密后的邮箱（Base64），发邮件时解密',
+    email_hash      VARCHAR(128) NOT NULL COMMENT 'SHA-256(email + pepper)，仅用于查找/查重',
+    email_cipher    VARCHAR(512) NOT NULL COMMENT 'AES-256-GCM 加密后的邮箱（Base64），发邮件时解密',
     email_iv        VARCHAR(64)  NOT NULL COMMENT 'AES-GCM 的 12 字节 IV，Base64 存',
     algo_version    VARCHAR(16)  NOT NULL DEFAULT 'v2' COMMENT 'v1=MD5+salt, v2=SHA-256+per-user-salt, aes_v2=AES-256-GCM',
     salt            VARCHAR(64)  NOT NULL COMMENT 'per-user 随机盐，64 hex，SHA-256 哈希时使用',
     email_verified  TINYINT(1)   NOT NULL DEFAULT 1,
+    token_version   INT          NOT NULL DEFAULT 0 COMMENT 'refresh token 轮转版本（可吊销）',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_anonymous_id (anonymous_id),
-    INDEX idx_email_cipher (email_cipher)
+    UNIQUE KEY uk_email_hash (email_hash)
 ) COMMENT '学生用户（匿名/脱敏存储 — 哈希字段不可逆，邮箱 AES 加密可逆）';
 
 -- ============ 管理员表 ============
@@ -179,8 +181,10 @@ CREATE TABLE admin_user (
     password_bcrypt VARCHAR(128) NOT NULL COMMENT 'BCrypt 哈希',
     display_name    VARCHAR(64)  NOT NULL,
     role            VARCHAR(32)  NOT NULL DEFAULT 'ADMIN',
+    failed_attempts INT          NOT NULL DEFAULT 0 COMMENT '连续登录失败次数（原子 SQL 计数）',
     locked          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '5次失败后锁定30分钟',
     locked_until    DATETIME     NULL,
+    token_version   INT          NOT NULL DEFAULT 0 COMMENT 'refresh token 轮转版本（可吊销）',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) COMMENT '管理员账号';
@@ -246,7 +250,8 @@ CREATE TABLE ai_audit_log (
     action_type     VARCHAR(32) NOT NULL COMMENT 'CLASSIFY/EMOTION/SIMILAR/DRAFT/MODIFY_CLASS...',
     target_field    VARCHAR(64) NULL     COMMENT '修改的字段（修改场景）',
     ai_output       JSON        NULL     COMMENT 'AI 原始输出（可追溯）',
-    human_input     VARCHAR(128) NULL     COMMENT '人工修改后的值（修改场景）',
+    old_value       VARCHAR(512) NULL     COMMENT '修改前的值（人工修改场景）',
+    human_input     VARCHAR(1024) NULL    COMMENT '人工修改后的值（修改场景）',
     human_action    VARCHAR(16) NOT NULL DEFAULT 'CONFIRMED' COMMENT 'CONFIRMED/MODIFIED/DISMISSED',
     executed_by     BIGINT      NULL     COMMENT '操作人 ID（管理员 ID 或系统）',
     ai_provider     VARCHAR(32) NULL     COMMENT '调用的大模型供应商',
@@ -260,17 +265,26 @@ CREATE TABLE ai_audit_log (
     INDEX idx_created_at (created_at)
 ) COMMENT 'AI 审计日志（人机协同全过程可追溯）';
 
--- ============ 初始化数据 ============
+-- ============ 邮箱验证码（v1.1：HMAC-SHA256(pepper) 哈希 + 持久化错误次数） ============
+CREATE TABLE email_code (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    email_hash  VARCHAR(128) NOT NULL COMMENT '邮箱哈希',
+    code_hash   VARCHAR(128) NOT NULL COMMENT 'HMAC-SHA256(pepper, code)，不明文存',
+    attempts    INT          NOT NULL DEFAULT 0 COMMENT '连续校验失败次数（持久化，达上限作废）',
+    expires_at  DATETIME     NOT NULL,
+    used        TINYINT(1)   NOT NULL DEFAULT 0,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_email_hash_2 (email_hash),
+    INDEX idx_expires_at (expires_at)
+) COMMENT '邮箱验证码';
+
+-- ============ 初始化数据（data.sql 仅预置分类标签；管理员由 AdminInitializer 按环境变量创建，不再内置弱口令） ============
 INSERT INTO feedback_tag (id, name, color) VALUES
     (1, '教学',  '#3B82F6'),
     (2, '后勤',  '#EFAA17'),
     (3, '设施',  '#27D2BF'),
     (4, '安全',  '#E8463A'),
     (5, '其他',  '#85FABF');
-
--- 默认管理员密码 BCrypt('admin123')
-INSERT INTO admin_user (username, password_bcrypt, display_name) VALUES
-    ('admin', '$2a$10$...BCRYPT_HASH...', '系统管理员');
 ```
 
 ### 2.3 脱敏字段映射表（v2 — 哈希 + AES 分工）
@@ -575,6 +589,23 @@ Controller → Service → AiService.classify()
                  （成功/降级/人工修改均留痕）
 ```
 
+**审计字段与容错（v1.1 加固）**：
+
+- `feedback_id`：提交链路改为先插入意见取得 ID，再在事务外调用 AI（分类/情绪/敏感词）并回填，审计携带真实意见 ID；人工修改携带管理员 ID 至 `executed_by`。
+- 人工修改：`target_field`、`old_value`（改前）、`human_input`（改后）全部落库；提交时 `old_value` 为空。
+- 列宽保护：`old_value` 截断 500、`human_input` 截断 1000、`prompt_snippet` 截断 1000、`ai_output` 保留 JSON；插入失败重试一次，仍失败记录 ERROR 日志（不再静默吞掉）。
+
+### 4.3 认证与安全基线（v1.1 加固）
+
+| 主题 | 设计 |
+|---|---|
+| 管理员登录防爆破 | `@Transactional(noRollbackFor = BizException.class)`；失败计数/锁定由原子 SQL（`incrementFailedAttempts`）落库，成功或锁定到期由 `resetLoginFailures` 清零；达 5 次返回 429 + `Retry-After` |
+| 验证码 | 存储 `HMAC-SHA256(pepper, code)`；`attempts` 持久化并由条件 SQL 原子自增，达 5 次置 `used=1`（独立事务 + noRollbackFor，抛异常不回滚作废）；校验使用常量时间比较；默认值 `MAIL_DEV_SHOW_CODE=false`，仅 dev profile 显式开启才回显 `devCode` |
+| refresh token | 携带 `ver` claim 对应 `token_version`；刷新时校验账号存在/管理员未锁定，且原子轮转版本（旧 refresh 立即失效），跨域拒绝 |
+| 图片 | 魔数校验仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG），单张 ≤5MB、每单最多 5 张、累计 ≤25MB；私有 bucket 下详情返回 SigV4 预签名 GET URL（默认 300 秒）；DB 写入失败补偿删除对象 |
+| AI 网关 | 健康状态 TTL 缓存 + 失败退避，单次调用只解析一次 provider；LLM 输出 clamp 到 0~1 并做分类/情绪白名单；`/actuator/ai-health` 需管理员 token 且只读缓存 |
+| 初始管理员 | `AdminInitializer` 仅在 `admin_user` 为空时按 `ADMIN_INIT_PASSWORD(_HASH)` 创建，未配置则跳过并告警，不再内置 `admin/admin123` |
+
 ---
 
 ## 五、API 接口清单
@@ -623,8 +654,8 @@ Controller → Service → AiService.classify()
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/actuator/health` | 服务存活 |
-| GET | `/actuator/ai-health` | AI 服务是否可用 |
+| GET | `/actuator/health` | 服务存活（`show-details: never`） |
+| GET | `/actuator/ai-health` | AI 网关缓存健康状态（需管理员 Bearer token；不触发模型请求） |
 
 ---
 

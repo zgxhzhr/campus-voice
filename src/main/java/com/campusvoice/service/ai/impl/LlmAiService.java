@@ -19,12 +19,20 @@ import java.util.*;
  * 大模型实现（04_DDD §4）：调用 OpenAI 兼容 API（通义千问/DeepSeek 等），
  * 改 ai.provider + ai.base-url + ai.model 配置即可切换供应商。
  * 任何异常/超时由 AiGateway 捕获并自动降级到 FallbackAiService。
+ *
+ * 修复（10_后端修改文档 P1-2）：模型输出做白名单与范围校验，
+ * confidence/intensity 限制到 [0,1]，category/polarity 非法值降级为 UNCERTAIN/NEUTRAL。
  */
 @Slf4j
 @Service
 @Order(10)
 @ConditionalOnProperty(name = "ai.provider", havingValue = "llm", matchIfMissing = false)
 public class LlmAiService implements AiService {
+
+    private static final Set<String> ALLOWED_CATEGORIES = Set.of("教学", "后勤", "设施", "安全", "其他");
+    private static final Set<String> ALLOWED_POLARITIES = Set.of("POSITIVE", "NEGATIVE", "NEUTRAL");
+    private static final int MAX_KEYWORDS = 20;
+    private static final int MAX_KEYWORD_LEN = 50;
 
     @Value("${ai.api-key:}") private String apiKey;
     @Value("${ai.base-url:}") private String baseUrl;
@@ -59,24 +67,50 @@ public class LlmAiService implements AiService {
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() / 100 != 2) throw new IllegalStateException("AI API 返回 " + resp.statusCode());
         JsonNode root = mapper.readTree(resp.body());
-        return root.path("choices").path(0).path("message").path("content").asText("");
+        JsonNode choices = root.path("choices");
+        if (!choices.isArray() || choices.isEmpty()) {
+            throw new IllegalStateException("AI API 响应缺少 choices");
+        }
+        return choices.path(0).path("message").path("content").asText("");
     }
 
-    /** 从模型输出中提取 JSON（兼容 ```json 包裹） */
+    /** 从模型输出中提取 JSON（兼容 ```json 包裹）；空文本/非法 JSON 抛异常走降级 */
     private JsonNode parseJson(String text) throws Exception {
+        if (text == null || text.isBlank()) throw new IllegalStateException("AI 响应为空");
         String s = text.trim();
         int start = s.indexOf('{'), end = s.lastIndexOf('}');
         if (start >= 0 && end > start) s = s.substring(start, end + 1);
-        return mapper.readTree(s);
+        JsonNode node = mapper.readTree(s);
+        if (node == null || !node.isObject()) throw new IllegalStateException("AI 响应不是 JSON 对象");
+        return node;
+    }
+
+    /** 数值清洗：非有限值按 0，结果限制到 [0,1] */
+    static double clamp01(double value) {
+        if (!Double.isFinite(value)) return 0.0;
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    /** 字符串列表清洗：去空、截断、限制数量 */
+    private List<String> cleanKeywords(JsonNode arr) {
+        List<String> out = new ArrayList<>();
+        if (arr == null || !arr.isArray()) return out;
+        for (JsonNode n : arr) {
+            if (out.size() >= MAX_KEYWORDS) break;
+            String kw = n == null ? "" : n.asText("").trim();
+            if (kw.isEmpty()) continue;
+            out.add(kw.length() > MAX_KEYWORD_LEN ? kw.substring(0, MAX_KEYWORD_LEN) : kw);
+        }
+        return out;
     }
 
     @Override
     public ClassificationResult classify(String text) {
         try {
             JsonNode j = parseJson(chat(classifyPrompt, text));
-            String cat = j.path("category").asText("UNCERTAIN");
-            double conf = j.path("confidence").asDouble(0.0);
-            if ("UNCERTAIN".equals(cat) || conf < 0.7) return ClassificationResult.uncertain(conf);
+            String cat = j.path("category").asText("UNCERTAIN").trim();
+            double conf = clamp01(j.path("confidence").asDouble(0.0));
+            if (!ALLOWED_CATEGORIES.contains(cat) || conf < 0.7) return ClassificationResult.uncertain(conf);
             return new ClassificationResult(cat, conf);
         } catch (Exception e) {
             throw new AiUnavailable("分类调用失败", e);
@@ -87,9 +121,10 @@ public class LlmAiService implements AiService {
     public EmotionResult analyzeEmotion(String text) {
         try {
             JsonNode j = parseJson(chat(emotionPrompt, text));
-            List<String> kw = new ArrayList<>();
-            j.path("keywords").forEach(n -> kw.add(n.asText()));
-            return new EmotionResult(j.path("polarity").asText("NEUTRAL"), j.path("intensity").asDouble(0.0), kw);
+            String polarity = j.path("polarity").asText("NEUTRAL").trim().toUpperCase(Locale.ROOT);
+            if (!ALLOWED_POLARITIES.contains(polarity)) polarity = "NEUTRAL";
+            double intensity = clamp01(j.path("intensity").asDouble(0.0));
+            return new EmotionResult(polarity, intensity, cleanKeywords(j.path("keywords")));
         } catch (Exception e) {
             throw new AiUnavailable("情绪分析调用失败", e);
         }
@@ -105,9 +140,9 @@ public class LlmAiService implements AiService {
     public List<String> detectSensitive(String text) {
         try {
             JsonNode j = parseJson(chat(sensitivePrompt, text));
-            List<String> kw = new ArrayList<>();
-            j.path("keywords").forEach(n -> kw.add(n.asText()));
-            return kw;
+            // 明确 hit=false 时不返回关键词；未提供 hit 字段时按 keywords 处理
+            if (j.has("hit") && !j.path("hit").asBoolean(true)) return List.of();
+            return cleanKeywords(j.path("keywords"));
         } catch (Exception e) {
             throw new AiUnavailable("敏感词检测调用失败", e);
         }
@@ -119,7 +154,7 @@ public class LlmAiService implements AiService {
             String templates = historicalReplies == null ? "" : String.join("\n", historicalReplies);
             String user = draftPrompt.replace("{{templates}}", templates).replace("{{feedback_text}}", feedbackContent);
             String draft = chat("你是校园意见回复助手。", user);
-            return draft.isBlank() ? "" : draft;
+            return draft == null ? "" : draft.trim();
         } catch (Exception e) {
             throw new AiUnavailable("草稿生成调用失败", e);
         }
@@ -130,14 +165,13 @@ public class LlmAiService implements AiService {
         return List.of("教学", "后勤", "设施", "安全", "其他");
     }
 
+    /**
+     * 健康状态由 AiGateway 依据真实调用结果缓存，这里不再主动调用模型，
+     * 避免健康检查/每次业务调用都产生额外 LLM 请求。
+     */
     @Override
     public boolean isHealthy() {
-        try {
-            return !chat("回复 OK", "test").isBlank();
-        } catch (Exception e) {
-            log.warn("AI 健康检查失败: {}", e.getMessage());
-            return false;
-        }
+        return baseUrl != null && !baseUrl.isBlank();
     }
 
     @Override public String provider() { return model; }

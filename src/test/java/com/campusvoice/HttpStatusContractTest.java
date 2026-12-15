@@ -189,12 +189,37 @@ class HttpStatusContractTest {
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(jsonPath("$.code").value(413));
 
-        // 自己的意见 + 正常图片，但 MinIO 未启用 → 503
+        // 伪装成 image/png 的 HTML → 415（魔数校验）
         mockMvc.perform(multipart("/api/v1/student/feedback/1/upload")
-                        .file(new MockMultipartFile("file", "a.png", "image/png", new byte[]{1}))
+                        .file(new MockMultipartFile("file", "evil.png", "image/png",
+                                "<html><script>alert(1)</script></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                        .header("Authorization", token))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.code").value(415));
+
+        // SVG 明确拒绝 → 415
+        mockMvc.perform(multipart("/api/v1/student/feedback/1/upload")
+                        .file(new MockMultipartFile("file", "a.svg", "image/svg+xml",
+                                "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>x</script></svg>"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+                        .header("Authorization", token))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.code").value(415));
+
+        // 自己的意见 + 正常图片（合法 PNG 魔数），但 MinIO 未启用 → 503
+        mockMvc.perform(multipart("/api/v1/student/feedback/1/upload")
+                        .file(new MockMultipartFile("file", "a.png", "image/png", pngBytes(16)))
                         .header("Authorization", token))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value(503));
+    }
+
+    /** 合法 PNG 魔数 + 填充字节 */
+    static byte[] pngBytes(int size) {
+        byte[] b = new byte[Math.max(size, 12)];
+        byte[] magic = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        System.arraycopy(magic, 0, b, 0, magic.length);
+        return b;
     }
 
     @Test
@@ -246,8 +271,14 @@ class HttpStatusContractTest {
 
     @Test
     void refreshTokenWorksWithoutAuthorizationHeader() throws Exception {
-        // 学生刷新：不带 Authorization 头
-        String studentRefresh = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT);
+        // 学生刷新：不带 Authorization 头（账号存在且版本号匹配，刷新后轮转）
+        com.campusvoice.entity.StudentUser student = new com.campusvoice.entity.StudentUser();
+        student.setId(7L);
+        student.setTokenVersion(0);
+        when(studentUserMapper.selectById(7L)).thenReturn(student);
+        when(studentUserMapper.rotateTokenVersion(7L, 0)).thenReturn(1);
+
+        String studentRefresh = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT, 0);
         mockMvc.perform(post("/api/v1/student/auth/refresh-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + studentRefresh + "\"}"))
@@ -256,15 +287,25 @@ class HttpStatusContractTest {
                 .andExpect(jsonPath("$.data.token").isNotEmpty())
                 .andExpect(jsonPath("$.data.refreshToken").isNotEmpty())
                 .andExpect(jsonPath("$.data.type").value(JwtUtil.TYPE_STUDENT));
+        org.mockito.Mockito.verify(studentUserMapper).rotateTokenVersion(7L, 0);
 
         // 管理员刷新：不带 Authorization 头
-        String adminRefresh = jwtUtil.signRefresh(1L, JwtUtil.TYPE_ADMIN);
+        AdminUser admin = new AdminUser();
+        admin.setId(1L);
+        admin.setUsername("admin");
+        admin.setLocked(false);
+        admin.setTokenVersion(0);
+        when(adminUserMapper.selectById(1L)).thenReturn(admin);
+        when(adminUserMapper.rotateTokenVersion(1L, 0)).thenReturn(1);
+
+        String adminRefresh = jwtUtil.signRefresh(1L, JwtUtil.TYPE_ADMIN, 0);
         mockMvc.perform(post("/api/v1/admin/auth/refresh-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + adminRefresh + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.type").value(JwtUtil.TYPE_ADMIN));
+        org.mockito.Mockito.verify(adminUserMapper).rotateTokenVersion(1L, 0);
     }
 
     @Test
@@ -290,7 +331,7 @@ class HttpStatusContractTest {
                 .andExpect(jsonPath("$.code").value(401));
 
         // 管理员域 refresh token 调学生刷新接口 → 401
-        String adminRefresh = jwtUtil.signRefresh(1L, JwtUtil.TYPE_ADMIN);
+        String adminRefresh = jwtUtil.signRefresh(1L, JwtUtil.TYPE_ADMIN, 0);
         mockMvc.perform(post("/api/v1/student/auth/refresh-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + adminRefresh + "\"}"))
@@ -298,7 +339,7 @@ class HttpStatusContractTest {
                 .andExpect(jsonPath("$.code").value(401));
 
         // 学生域 refresh token 调管理员刷新接口 → 401
-        String studentRefresh = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT);
+        String studentRefresh = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT, 0);
         mockMvc.perform(post("/api/v1/admin/auth/refresh-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + studentRefresh + "\"}"))
@@ -328,5 +369,76 @@ class HttpStatusContractTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(header().string("WWW-Authenticate", containsString("Bearer")))
                 .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
+    void paginationTagValidationAndReplyLengthReturn400() throws Exception {
+        String student = "Bearer " + studentToken(1);
+        String admin = "Bearer " + adminToken(1);
+
+        // 分页边界：size=1000 → 400；page=0 → 400；size=100 → 200
+        mockMvc.perform(get("/api/v1/student/feedback/mine").param("size", "1000")
+                        .header("Authorization", student))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+        mockMvc.perform(get("/api/v1/student/feedback/mine").param("page", "0")
+                        .header("Authorization", student))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+        when(feedbackMapper.selectPage(any(Page.class), any())).thenAnswer(inv -> {
+            Page<Feedback> p = inv.getArgument(0);
+            p.setRecords(List.of());
+            p.setTotal(0);
+            return p;
+        });
+        mockMvc.perform(get("/api/v1/student/feedback/mine").param("size", "100")
+                        .header("Authorization", student))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.size").value(100));
+
+        // 管理员列表 size 上限一致
+        mockMvc.perform(get("/api/v1/admin/feedback").param("size", "101")
+                        .header("Authorization", admin))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // 提交不存在的 tagId → 400
+        mockMvc.perform(post("/api/v1/student/feedback")
+                        .header("Authorization", student)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"标题\",\"content\":\"内容\",\"tagId\":999}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // 回复/补充超过 1000 字 → 400
+        String tooLong = "a".repeat(1001);
+        mockMvc.perform(post("/api/v1/student/feedback/1/reply")
+                        .header("Authorization", student)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"" + tooLong + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+        mockMvc.perform(post("/api/v1/admin/feedback/1/reply")
+                        .header("Authorization", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"content\":\"" + tooLong + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
+    void aiHealthRequiresAdminAndStudentCannotAccess() throws Exception {
+        mockMvc.perform(get("/actuator/ai-health"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+        mockMvc.perform(get("/actuator/ai-health")
+                        .header("Authorization", "Bearer " + studentToken(1)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+        mockMvc.perform(get("/actuator/ai-health")
+                        .header("Authorization", "Bearer " + adminToken(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").exists())
+                .andExpect(jsonPath("$.provider").exists());
     }
 }

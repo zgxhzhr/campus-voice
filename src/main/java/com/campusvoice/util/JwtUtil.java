@@ -44,11 +44,12 @@ public class JwtUtil {
                 .compact();
     }
 
-    /** 签发 refresh token（有效期更长，claim.type=REFRESH） */
-    public String signRefresh(Long userId, String realType) {
+    /** 签发 refresh token（有效期更长，claim.type=REFRESH），ver 用于轮转吊销旧 token */
+    public String signRefresh(Long userId, String realType, int tokenVersion) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("type", "REFRESH");
         claims.put("realType", realType);
+        claims.put("ver", tokenVersion);
         return Jwts.builder()
                 .claims(claims)
                 .subject(String.valueOf(userId))
@@ -56,6 +57,11 @@ public class JwtUtil {
                 .expiration(new Date(System.currentTimeMillis() + refreshTtlDays * 86400000L))
                 .signWith(key())
                 .compact();
+    }
+
+    /** 兼容旧调用：版本号视为 0 */
+    public String signRefresh(Long userId, String realType) {
+        return signRefresh(userId, realType, 0);
     }
 
     /** 解析并校验签名/过期，失败抛异常由拦截器转为 401 */
@@ -69,4 +75,10 @@ public class JwtUtil {
 
     public Long userId(Claims c) { return Long.valueOf(c.getSubject()); }
     public String type(Claims c) { return c.get("type", String.class); }
+
+    /** 读取 refresh token 的轮转版本号，缺失视为 0 */
+    public int tokenVersion(Claims c) {
+        Number n = c.get("ver", Number.class);
+        return n == null ? 0 : n.intValue();
+    }
 }

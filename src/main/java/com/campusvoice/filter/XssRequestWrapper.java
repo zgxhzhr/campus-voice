@@ -21,5 +21,6 @@ public class XssRequestWrapper extends HttpServletRequestWrapper {
         for (int i = 0; i < values.length; i++) out[i] = clean(values[i]);
         return out;
     }
-    @Override public String getHeader(String name) { return clean(super.getHeader(name)); }
+    // 注意：不再改写请求头（曾对 Authorization 等合法请求头做 HTML 转义，破坏标准头语义）；
+    // JSON API 的输出编码由前端负责，存储层不再做 HTML 转义。
 }

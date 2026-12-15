@@ -31,6 +31,26 @@ public final class ValidationUtil {
         return s;
     }
 
+    /** 回复/补充内容：必填且不超过 1000 字（保留原文，不做 HTML 写时转义） */
+    public static void requireReply(String s) {
+        if (s == null || s.isBlank()) {
+            throw new BizException("回复内容必填");
+        }
+        if (s.length() > 1000) {
+            throw new BizException("回复内容不超过 1000 字");
+        }
+    }
+
+    /** 分页参数校验：page >= 1，size 限制在 1..100，超出返回 400 */
+    public static void requirePage(int page, int size) {
+        if (page < 1) {
+            throw new BizException("页码必须大于等于 1");
+        }
+        if (size < 1 || size > 100) {
+            throw new BizException("每页数量必须在 1 到 100 之间");
+        }
+    }
+
     /** HTML 实体转义（配合 XssFilter，防存储型 XSS） */
     public static String escapeHtml(String s) {
         if (s == null) return null;

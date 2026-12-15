@@ -6,8 +6,8 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 
 /**
- * XSS 过滤（NFR-S6）：对请求参数做 HTML 实体转义。
- * 注意：JSON body 的转义在 DTO/Service 层用 ValidationUtil.escapeHtml 处理。
+ * XSS 过滤（NFR-S6）：仅对请求参数做 HTML 实体转义。
+ * 注意：JSON body 不再做写时转义（数据库存原文，XSS 由前端输出编码负责，见 10 后端修改文档 P1-9）。
  */
 @Component
 public class XssFilter implements Filter {
