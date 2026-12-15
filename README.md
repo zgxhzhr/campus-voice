@@ -192,12 +192,12 @@ ADMIN_INIT_PASSWORD=至少8位的初始管理员密码   # 首次启动且 admin
 
 ```bash
 # Linux / macOS
-SPRING_PROFILES_ACTIVE=dev MAIL_DEV_SHOW_CODE=true ./gradlew bootRun
+SPRING_PROFILES_ACTIVE=dev MAIL_DEV_SHOW_CODE=true MANAGEMENT_HEALTH_MAIL_ENABLED=false ./gradlew bootRun
 # Windows cmd（Git Bash 同理）
-set SPRING_PROFILES_ACTIVE=dev && set MAIL_DEV_SHOW_CODE=true && gradlew.bat bootRun
+set SPRING_PROFILES_ACTIVE=dev && set MAIL_DEV_SHOW_CODE=true && set MANAGEMENT_HEALTH_MAIL_ENABLED=false && gradlew.bat bootRun
 ```
 
-> 生产/非 dev 环境 SMTP 失败时 `send-code` 明确返回 503 且不含 `devCode`，不再降级回显。
+> 生产/非 dev 环境 SMTP 失败时 `send-code` 明确返回 503 且不含 `devCode`，不再降级回显。未配置 SMTP 时 `/actuator/health` 会因 MailHealthIndicator 连接失败而返回 503/DOWN，本地演示可加 `MANAGEMENT_HEALTH_MAIL_ENABLED=false` 关闭邮件健康项。
 
 **旧库升级**：旧数据库（使用 22dcbb3/4831187 期 `schema.sql` 初始化）需先执行迁移脚本 `sql/migration_v1.1.sql`（新增 `token_version`/`attempts`/`old_value`/`auth_session`、`email_hash` 去重后改唯一索引、停用旧弱口令管理员），再启动应用；新库直接使用更新后的 `schema.sql` 即可。
 

@@ -28,14 +28,24 @@ public class StatsService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("total", feedbackMapper.selectCount(null));
 
+        // 真实 MySQL 下无匹配行时聚合查询只返回一列 NULL，MyBatis 会把该行映射为 null（列表元素为 null），需逐层判空
         List<Map<String, Object>> avg = feedbackMapper.avgProcessHours();
-        result.put("avgProcessHours",
-                avg.isEmpty() || avg.get(0).get("avg_hours") == null ? 0 : avg.get(0).get("avg_hours"));
+        Object avgHours = 0;
+        if (avg != null && !avg.isEmpty()) {
+            Map<String, Object> first = avg.get(0);
+            if (first != null && first.get("avg_hours") != null) avgHours = first.get("avg_hours");
+        }
+        result.put("avgProcessHours", avgHours);
 
         // byTag：以标签表为准，未出现的分类补 0（前端可区分 0 条与不存在）
         Map<Integer, Long> tagCounts = new LinkedHashMap<>();
-        for (Map<String, Object> row : feedbackMapper.countByTag()) {
-            tagCounts.put(((Number) row.get("tag_id")).intValue(), ((Number) row.get("cnt")).longValue());
+        List<Map<String, Object>> tagRows = feedbackMapper.countByTag();
+        if (tagRows != null) {
+            for (Map<String, Object> row : tagRows) {
+                if (row == null || !(row.get("tag_id") instanceof Number tagId)
+                        || !(row.get("cnt") instanceof Number cnt)) continue;
+                tagCounts.put(tagId.intValue(), cnt.longValue());
+            }
         }
         List<Map<String, Object>> byTag = new ArrayList<>();
         for (Integer tagId : List.of(TagConstant.TEACHING, TagConstant.LOGISTICS,
@@ -72,8 +82,10 @@ public class StatsService {
 
     private Map<String, Long> toCounts(List<Map<String, Object>> rows, String key) {
         Map<String, Long> out = new LinkedHashMap<>();
+        if (rows == null) return out;
         for (Map<String, Object> row : rows) {
-            out.put(String.valueOf(row.get(key)), ((Number) row.get("cnt")).longValue());
+            if (row == null || row.get(key) == null || !(row.get("cnt") instanceof Number cnt)) continue;
+            out.put(String.valueOf(row.get(key)), cnt.longValue());
         }
         return out;
     }
