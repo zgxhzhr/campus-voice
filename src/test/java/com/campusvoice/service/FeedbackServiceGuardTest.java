@@ -1,14 +1,19 @@
 package com.campusvoice.service;
 
 import com.campusvoice.constant.AuditAction;
+import com.campusvoice.constant.FeedbackStatus;
 import com.campusvoice.dto.SubmitFeedbackRequest;
 import com.campusvoice.entity.Feedback;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.campusvoice.entity.FeedbackImage;
 import com.campusvoice.entity.StudentUser;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.interceptor.AuthContext;
 import com.campusvoice.mapper.FeedbackImageMapper;
+import com.campusvoice.mapper.AuthSessionMapper;
 import com.campusvoice.mapper.FeedbackMapper;
 import com.campusvoice.mapper.FeedbackReplyMapper;
 import com.campusvoice.mapper.FeedbackTagMapper;
@@ -18,6 +23,7 @@ import com.campusvoice.service.ai.dto.ClassificationResult;
 import com.campusvoice.service.ai.dto.EmotionResult;
 import com.campusvoice.util.JwtUtil;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -34,8 +40,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -57,9 +67,18 @@ class FeedbackServiceGuardTest {
     @Mock private UploadService uploadService;
     @Mock private TransactionTemplate transactionTemplate;
     @Mock private ApplicationEventPublisher eventPublisher;
+    @Mock private StudentIdentityService studentIdentityService;
+    @Mock private RiskControlService riskControlService;
+    @Mock private AuthSessionMapper authSessionMapper;
     @Spy private StateMachine stateMachine = new StateMachine();
 
     @InjectMocks private FeedbackService feedbackService;
+
+    /** 单元测试不启动 Spring 上下文：手动初始化 MP Lambda 列缓存，避免 LambdaUpdateWrapper 解析失败 */
+    @BeforeAll
+    static void initTableInfo() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), Feedback.class);
+    }
 
     @AfterEach
     void clearContext() {
@@ -67,17 +86,23 @@ class FeedbackServiceGuardTest {
     }
 
     @Test
-    void rejectAuditsOldStatusBeforeTransition() {
+    void revokePublishedEntersPublicityAndAuditsOldStatus() {
         AuthContext.set(1L, JwtUtil.TYPE_ADMIN);
         Feedback fb = new Feedback();
         fb.setId(10L);
         fb.setStatus("PENDING");
         when(feedbackMapper.selectById(10L)).thenReturn(fb);
+        when(feedbackMapper.update(org.mockito.ArgumentMatchers.isNull(), any())).thenReturn(1);
 
-        feedbackService.reject(10L, "spam");
+        feedbackService.revokePublished(10L, "spam");
 
-        assertEquals("REJECTED", fb.getStatus());
-        verify(aiGateway).auditManual(AuditAction.REJECT, 10L, "status", "PENDING", "REJECTED:spam", 1L);
+        assertEquals(FeedbackStatus.PUBLICITY.name(), fb.getStatus());
+        assertNotNull(fb.getPublicityStartAt());
+        assertNotNull(fb.getPublicityUntil());
+        assertNotNull(fb.getRevokedAt());
+        assertEquals("spam", fb.getRevokeReason());
+        verify(aiGateway).auditManual(AuditAction.REVOKE_PUBLISHED, 10L, "status", "PENDING",
+                "PUBLICITY:spam", 1L);
     }
 
     @Test
@@ -283,7 +308,7 @@ class FeedbackServiceGuardTest {
         assertTrue(overLimit.getMessage().contains("2"));
 
         // 低于上限：非法 AI 输出被清洗
-        when(feedbackMapper.selectCount(any())).thenReturn(1L);
+        when(feedbackMapper.selectCount(any())).thenReturn(1L, 0L);
         doAnswer(inv -> {
             Feedback row = inv.getArgument(0);
             row.setId(321L);
@@ -299,5 +324,142 @@ class FeedbackServiceGuardTest {
         assertEquals(0, new BigDecimal("0.00").compareTo(fb.getEmotionScore()));
         assertTrue(fb.getAiConfidence().compareTo(BigDecimal.ONE) <= 0
                 && fb.getAiConfidence().compareTo(BigDecimal.ZERO) >= 0);
+    }
+
+    @Test
+    void submitUnboundReturns403BeforeTransaction() {
+        AuthContext.set(1L, JwtUtil.TYPE_STUDENT);
+        SubmitFeedbackRequest req = new SubmitFeedbackRequest();
+        req.setTitle("标题");
+        req.setContent("内容");
+        doThrow(new BizException(ErrorCode.FORBIDDEN, "请先完成学号/姓名/手机身份绑定后再提交意见"))
+                .when(studentIdentityService).requireBound(1L, "提交意见");
+
+        BizException e = assertThrows(BizException.class, () -> feedbackService.submit(req));
+        assertEquals(ErrorCode.FORBIDDEN, e.getCode());
+        assertTrue(e.getMessage().contains("绑定"));
+        verify(transactionTemplate, never()).execute(any());
+        verify(feedbackMapper, never()).insert(any(Feedback.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void submitRejectsDuplicateContentWithinDedupeWindow() {
+        org.springframework.test.util.ReflectionTestUtils.setField(feedbackService, "dailySubmitLimit", 5);
+        AuthContext.set(1L, JwtUtil.TYPE_STUDENT);
+        SubmitFeedbackRequest req = new SubmitFeedbackRequest();
+        req.setTitle("食堂问题");
+        req.setContent("内容重复测试");
+        when(maskingService.hmacIdentity(eq("feedback_content"), anyString())).thenReturn("content-hmac");
+        when(studentMapper.selectByIdForUpdate(1L)).thenReturn(new StudentUser());
+        // 第一次 selectCount 为当日提交数 0，第二次为重复内容检查 1
+        when(feedbackMapper.selectCount(any())).thenReturn(0L, 1L);
+        doAnswer(inv -> {
+            org.springframework.transaction.support.TransactionCallback<?> cb = inv.getArgument(0);
+            return cb.doInTransaction(mock(org.springframework.transaction.TransactionStatus.class));
+        }).when(transactionTemplate).execute(any());
+
+        BizException e = assertThrows(BizException.class, () -> feedbackService.submit(req));
+        assertEquals(ErrorCode.BAD_REQUEST, e.getCode());
+        assertTrue(e.getMessage().contains("重复"));
+        verify(feedbackMapper, never()).insert(any(Feedback.class));
+    }
+
+    @Test
+    void submitRiskQuotaExceededRejectedBeforeTransaction() {
+        AuthContext.set(1L, JwtUtil.TYPE_STUDENT);
+        SubmitFeedbackRequest req = new SubmitFeedbackRequest();
+        req.setTitle("标题");
+        req.setContent("内容");
+        doThrow(new BizException(ErrorCode.TOO_MANY_REQUESTS, "当前网络今日提交意见次数已达上限", 3600L))
+                .when(riskControlService).assertDailySubmitQuota(1L);
+
+        BizException e = assertThrows(BizException.class, () -> feedbackService.submit(req));
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, e.getCode());
+        verify(transactionTemplate, never()).execute(any());
+    }
+
+    @Test
+    void revokePublishedRejectsMergedAndPublicityTargets() {
+        AuthContext.set(1L, JwtUtil.TYPE_ADMIN);
+        Feedback merged = new Feedback();
+        merged.setId(50L);
+        merged.setStatus("MERGED");
+        when(feedbackMapper.selectById(50L)).thenReturn(merged);
+        assertEquals(ErrorCode.BAD_REQUEST,
+                assertThrows(BizException.class, () -> feedbackService.revokePublished(50L, "r")).getCode());
+
+        Feedback pub = new Feedback();
+        pub.setId(51L);
+        pub.setStatus("PUBLICITY");
+        when(feedbackMapper.selectById(51L)).thenReturn(pub);
+        BizException already = assertThrows(BizException.class, () -> feedbackService.revokePublished(51L, "r"));
+        assertEquals(ErrorCode.BAD_REQUEST, already.getCode());
+        assertTrue(already.getMessage().contains("公示"));
+        verify(feedbackMapper, never()).updateById(any(Feedback.class));
+    }
+
+    @Test
+    void detailAllowsSquareVisibleOthersButBlocksMergedAndExpiredPublicity() {
+        AuthContext.set(1L, JwtUtil.TYPE_STUDENT);
+        Feedback pending = new Feedback();
+        pending.setId(2L);
+        pending.setStudentId(9L);
+        pending.setStatus("PENDING");
+        when(feedbackMapper.selectById(2L)).thenReturn(pending);
+        when(imageMapper.selectList(any())).thenReturn(List.of());
+        assertNotNull(feedbackService.detail(2L));
+
+        Feedback merged = new Feedback();
+        merged.setId(3L);
+        merged.setStudentId(9L);
+        merged.setStatus("MERGED");
+        when(feedbackMapper.selectById(3L)).thenReturn(merged);
+        assertEquals(ErrorCode.FORBIDDEN,
+                assertThrows(BizException.class, () -> feedbackService.detail(3L)).getCode());
+
+        Feedback expiredPublicity = new Feedback();
+        expiredPublicity.setId(4L);
+        expiredPublicity.setStudentId(9L);
+        expiredPublicity.setStatus("PUBLICITY");
+        expiredPublicity.setPublicityUntil(java.time.LocalDateTime.now().minusMinutes(1));
+        when(feedbackMapper.selectById(4L)).thenReturn(expiredPublicity);
+        assertEquals(ErrorCode.FORBIDDEN,
+                assertThrows(BizException.class, () -> feedbackService.detail(4L)).getCode());
+    }
+
+    @Test
+    void supplementRejectsOthersFeedbackEvenWhenVisibleInSquare() {
+        AuthContext.set(1L, JwtUtil.TYPE_STUDENT);
+        Feedback others = new Feedback();
+        others.setId(2L);
+        others.setStudentId(9L);
+        others.setStatus("REPLIED");
+        when(feedbackMapper.selectById(2L)).thenReturn(others);
+        when(imageMapper.selectList(any())).thenReturn(List.of());
+        BizException e = assertThrows(BizException.class, () -> feedbackService.supplement(2L, "补充"));
+        assertEquals(ErrorCode.FORBIDDEN, e.getCode());
+        assertTrue(e.getMessage().contains("他人"));
+    }
+
+    @Test
+    void multipleRevocationsTriggerAutoBanAndRevokeAllSessions() {
+        org.springframework.test.util.ReflectionTestUtils.setField(feedbackService, "revokeBanThreshold", 2);
+        AuthContext.set(1L, JwtUtil.TYPE_ADMIN);
+        Feedback fb = new Feedback();
+        fb.setId(70L);
+        fb.setStudentId(7L);
+        fb.setStatus("HANDLING");
+        when(feedbackMapper.selectById(70L)).thenReturn(fb);
+        when(feedbackMapper.update(isNull(), any())).thenReturn(1);
+        when(feedbackMapper.countRevokedByStudent(7L)).thenReturn(2L);
+        when(studentMapper.ban(eq(7L), any(java.time.LocalDateTime.class), anyString())).thenReturn(1);
+
+        feedbackService.revokePublished(70L, "多次违规");
+
+        verify(studentMapper).ban(eq(7L), any(java.time.LocalDateTime.class), contains("2"));
+        verify(authSessionMapper).revokeAll(7L, JwtUtil.TYPE_STUDENT);
+        verify(aiGateway).auditManual(eq(AuditAction.BAN_USER), eq(70L), eq("studentBanned"),
+                isNull(), contains("studentId=7"), eq(1L));
     }
 }

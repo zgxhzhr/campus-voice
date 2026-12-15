@@ -14,6 +14,7 @@ import com.campusvoice.interceptor.AuthContext;
 import com.campusvoice.mapper.*;
 import com.campusvoice.service.ai.AiGateway;
 import com.campusvoice.service.ai.dto.*;
+import com.campusvoice.util.JwtUtil;
 import com.campusvoice.util.ValidationUtil;
 import com.campusvoice.vo.*;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +37,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.text.Normalizer;
 
 /**
  * 意见核心服务（F-B2）：提交（含 AI 链）、我的意见、详情、状态流转、回复、合并。
@@ -74,8 +76,15 @@ public class FeedbackService {
     private final UploadService uploadService;
     private final TransactionTemplate transactionTemplate;
     private final ApplicationEventPublisher eventPublisher;
+    private final StudentIdentityService studentIdentityService;
+    private final RiskControlService riskControlService;
+    private final MaskingService maskingService;
+    private final AuthSessionMapper authSessionMapper;
 
     @Value("${security.daily-submit-limit:5}") private int dailySubmitLimit;
+    @Value("${security.content-dedupe-hours:24}") private int contentDedupeHours;
+    @Value("${security.publicity-days:7}") private int publicityDays;
+    @Value("${security.revoke-ban-threshold:3}") private int revokeBanThreshold;
 
     /**
      * 学生提交意见：
@@ -86,6 +95,8 @@ public class FeedbackService {
     public Feedback submit(SubmitFeedbackRequest req) {
         AuthContext.requireStudent();
         Long studentId = AuthContext.userId();
+        // 必须先完成学号/姓名/手机（短信验证）绑定，否则 403 引导绑定
+        studentIdentityService.requireBound(studentId, "提交意见");
         ValidationUtil.requireTitle(req.getTitle());
         ValidationUtil.requireContent(req.getContent());
         if (req.getTagId() != null && tagMapper.selectById(req.getTagId()) == null) {
@@ -95,29 +106,43 @@ public class FeedbackService {
         final String title = req.getTitle();
         final String content = req.getContent();
         final Integer explicitTagId = req.getTagId();
+        final String contentHash = contentHash(title, content);
+        if (riskControlService != null) riskControlService.assertDailySubmitQuota(studentId);
 
-        // 事务 1：限频 + 插入，短事务快速提交，AI 网络调用不在事务内
+        // 事务 1：限频 + 内容去重 + 插入，短事务快速提交，AI 网络调用不在事务内
         Feedback fb = transactionTemplate.execute(status -> {
             // 行锁串行化同一学生的并发提交，避免并发绕过每日上限
             studentMapper.selectByIdForUpdate(studentId);
             LocalDateTime now = LocalDateTime.now();
+            LocalDateTime dayStart = LocalDate.now().atStartOfDay();
             long todayCount = feedbackMapper.selectCount(new LambdaQueryWrapper<Feedback>()
                     .eq(Feedback::getStudentId, studentId)
-                    .ge(Feedback::getCreatedAt, LocalDate.now().atStartOfDay()));
+                    .ge(Feedback::getCreatedAt, dayStart));
             if (todayCount >= dailySubmitLimit) {
                 long retryAfter = Math.max(1, Duration.between(now,
                         LocalDate.now().plusDays(1).atStartOfDay()).getSeconds());
                 throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
                         "每日最多提交 " + dailySubmitLimit + " 条意见", retryAfter);
             }
+            // 内容去重：窗口内相同归一化标题+正文（跨账号同样生效，防批量注册重复灌水）
+            long dup = feedbackMapper.selectCount(new LambdaQueryWrapper<Feedback>()
+                    .eq(Feedback::getContentHash, contentHash)
+                    .ge(Feedback::getCreatedAt, now.minusHours(Math.max(1, contentDedupeHours))));
+            if (dup > 0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "相同内容已提交，请勿重复提交");
+            }
             Feedback row = new Feedback();
             row.setStudentId(studentId);
             row.setTitle(title);
             row.setContent(content);
+            row.setContentHash(contentHash);
             row.setTagId(explicitTagId);
             row.setStatus(FeedbackStatus.PENDING.name());
+            row.setUrgeCount(0);
+            row.setCommentCount(0);
             row.setDeleted(false);
             feedbackMapper.insert(row);
+            if (riskControlService != null) riskControlService.record(RiskAction.SUBMIT_FEEDBACK, studentId);
             return row;
         });
         if (fb == null) throw new BizException(ErrorCode.INTERNAL, "意见提交失败，请稍后重试");
@@ -190,11 +215,15 @@ public class FeedbackService {
                         .orderByDesc(Feedback::getCreatedAt));
     }
 
-    /** 意见详情（学生只能看自己的；管理员看全部），带图片列表（返回短时效预签名/可访问 URL） */
+    /**
+     * 意见详情：学生可查看自己的意见，或意见广场公开展示中的他人意见（含图片/回复，用于广场详情与评论代催）；
+     * REJECTED/MERGED 及公示期已过期的意见仅管理员可见；管理员可看全部。
+     */
     public FeedbackDetailVO detail(Long id) {
         Feedback fb = feedbackMapper.selectById(id);
         if (fb == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
-        if (AuthContext.isStudent() && !fb.getStudentId().equals(AuthContext.userId())) {
+        if (AuthContext.isStudent() && !Objects.equals(fb.getStudentId(), AuthContext.userId())
+                && !isSquareVisible(fb)) {
             throw new BizException(ErrorCode.FORBIDDEN, "无权查看他人意见");
         }
         if (!AuthContext.isStudent() && !AuthContext.isAdmin()) {
@@ -240,7 +269,11 @@ public class FeedbackService {
     public void supplement(Long id, String content) {
         AuthContext.requireStudent();
         ValidationUtil.requireReply(content);
+        studentIdentityService.requireBound(AuthContext.userId(), "补充信息");
         Feedback fb = detail(id);
+        if (!Objects.equals(fb.getStudentId(), AuthContext.userId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "无权补充他人意见");
+        }
         if (!FeedbackStatus.REPLIED.name().equals(fb.getStatus())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "仅已回复的意见可补充信息");
         }
@@ -270,6 +303,13 @@ public class FeedbackService {
         stateMachine.assertTransition(fb.getStatus(), targetStatus);
         String old = fb.getStatus();
         fb.setStatus(targetStatus);
+        if (FeedbackStatus.PUBLICITY.name().equals(targetStatus)) {
+            LocalDateTime now = LocalDateTime.now();
+            fb.setPublicityStartAt(now);
+            fb.setPublicityUntil(now.plusDays(Math.max(1, publicityDays)));
+            fb.setRevokedAt(now);
+            fb.setRevokeReason(reason == null || reason.isBlank() ? null : truncate(reason, 255));
+        }
         feedbackMapper.updateById(fb);
         aiGateway.auditManual(AuditAction.MODIFY_STATUS, id, "status", old, targetStatus, AuthContext.userId());
         log.info("状态流转 id={} {} -> {} reason={}", id, old, targetStatus, reason);
@@ -380,16 +420,88 @@ public class FeedbackService {
         aiGateway.auditManual(AuditAction.MERGE, id, "mergedFrom", null, mergedIds.toString(), AuthContext.userId());
     }
 
-    /** 下架敏感意见 */
+    /**
+     * 管理员撤销已发布提交（替代原“驳回”权限）：进入公示期 PUBLICITY。
+     * 仅 PENDING/HANDLING/REPLIED/CLOSED 可撤销；公示期内可在广场查看但不可代催/评论。
+     */
     @Transactional
-    public void reject(Long id, String reason) {
+    public void revokePublished(Long id, String reason) {
         Feedback fb = getForAdmin(id);
         String old = fb.getStatus();
-        stateMachine.assertTransition(old, FeedbackStatus.REJECTED.name());
-        fb.setStatus(FeedbackStatus.REJECTED.name());
-        feedbackMapper.updateById(fb);
-        aiGateway.auditManual(AuditAction.REJECT, id, "status", old,
-                reason == null || reason.isBlank() ? "REJECTED" : "REJECTED:" + reason, AuthContext.userId());
+        if (FeedbackStatus.PUBLICITY.name().equals(old)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该意见已处于公示期");
+        }
+        stateMachine.assertTransition(old, FeedbackStatus.PUBLICITY.name());
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime until = now.plusDays(Math.max(1, publicityDays));
+        String revokeReason = reason == null || reason.isBlank() ? null : truncate(reason, 255);
+        // 仅更新状态与公示期字段，避免全字段回写覆盖并发的代催/评论计数
+        LambdaUpdateWrapper<Feedback> patch = new LambdaUpdateWrapper<Feedback>()
+                .eq(Feedback::getId, id)
+                .eq(Feedback::getStatus, old)
+                .set(Feedback::getStatus, FeedbackStatus.PUBLICITY.name())
+                .set(Feedback::getPublicityStartAt, now)
+                .set(Feedback::getPublicityUntil, until)
+                .set(Feedback::getRevokedAt, now)
+                .set(Feedback::getRevokeReason, revokeReason);
+        if (feedbackMapper.update(null, patch) == 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "意见状态已变化，请刷新后重试");
+        }
+        fb.setStatus(FeedbackStatus.PUBLICITY.name());
+        fb.setPublicityStartAt(now);
+        fb.setPublicityUntil(until);
+        fb.setRevokedAt(now);
+        fb.setRevokeReason(revokeReason);
+        String reasonText = reason == null || reason.isBlank() ? "" : ":" + truncate(reason, 200);
+        aiGateway.auditManual(AuditAction.REVOKE_PUBLISHED, id, "status", old,
+                FeedbackStatus.PUBLICITY.name() + reasonText, AuthContext.userId());
+        log.info("撤销已发布提交 id={} {} -> PUBLICITY until={} reason={}", id, old, fb.getPublicityUntil(), reason);
+
+        // 多次被撤销发布/驳回 → 自动封禁学生账号（并吊销其所有登录会话）
+        if (revokeBanThreshold > 0 && fb.getStudentId() != null) {
+            long revokedCount = feedbackMapper.countRevokedByStudent(fb.getStudentId());
+            if (revokedCount >= revokeBanThreshold) {
+                String banReason = "意见多次被撤销/驳回（" + revokedCount + " 次）";
+                int banned = studentMapper.ban(fb.getStudentId(), now, banReason);
+                if (banned > 0) {
+                    if (authSessionMapper != null) {
+                        authSessionMapper.revokeAll(fb.getStudentId(), JwtUtil.TYPE_STUDENT);
+                    }
+                    if (aiGateway != null) {
+                        aiGateway.auditManual(AuditAction.BAN_USER, id, "studentBanned", null,
+                                "studentId=" + fb.getStudentId() + ",revokedCount=" + revokedCount,
+                                AuthContext.userId());
+                    }
+                    log.warn("学生多次违规自动封禁 studentId={} revokedCount={} reason={}",
+                            fb.getStudentId(), revokedCount, banReason);
+                }
+            }
+        }
+    }
+
+    /** 与广场可见性一致：已发布状态，PUBLICITY 需未过公示期 */
+    private static boolean isSquareVisible(Feedback fb) {
+        String status = fb.getStatus();
+        if (FeedbackStatus.PENDING.name().equals(status) || FeedbackStatus.HANDLING.name().equals(status)
+                || FeedbackStatus.REPLIED.name().equals(status) || FeedbackStatus.CLOSED.name().equals(status)) {
+            return true;
+        }
+        return FeedbackStatus.PUBLICITY.name().equals(status)
+                && (fb.getPublicityUntil() == null || fb.getPublicityUntil().isAfter(LocalDateTime.now()));
+    }
+
+    private static String truncate(String s, int max) {
+        if (s == null) return null;
+        return s.length() > max ? s.substring(0, max) : s;
+    }
+
+    /** 内容去重指纹：归一化（NFKC/压缩空白/小写）标题+正文 的全局 HMAC */
+    private String contentHash(String title, String content) {
+        String normalizedTitle = Normalizer.normalize(title == null ? "" : title, Normalizer.Form.NFKC)
+                .trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        String normalizedContent = Normalizer.normalize(content == null ? "" : content, Normalizer.Form.NFKC)
+                .trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+        return maskingService.hmacIdentity("feedback_content", normalizedTitle + "\n" + normalizedContent);
     }
 
     /**

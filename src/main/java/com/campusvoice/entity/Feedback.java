@@ -20,6 +20,15 @@ public class Feedback {
     private BigDecimal aiConfidence;
     private Long mergedFromId;
     private String aiFlagged;
+    /** 代催/附议数（广场热排序与管理员队列排序权重） */
+    private Integer urgeCount;
+    private Integer commentCount;
+    /** HMAC(pepper, 归一化标题+正文)，内容去重 */
+    private String contentHash;
+    private LocalDateTime publicityStartAt;
+    private LocalDateTime publicityUntil;
+    private LocalDateTime revokedAt;
+    private String revokeReason;
     @TableLogic private Boolean deleted;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

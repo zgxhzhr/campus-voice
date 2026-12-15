@@ -19,6 +19,10 @@ public class StudentUser {
     private Boolean emailVerified;
     /** refresh token 轮转版本：每次刷新自增，旧 refresh token 立即失效 */
     private Integer tokenVersion;
+    /** 多次被撤销/驳回后封禁账号 */
+    private Boolean banned;
+    private LocalDateTime bannedAt;
+    private String bannedReason;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -12,6 +12,12 @@ import com.campusvoice.mapper.FeedbackMapper;
 import com.campusvoice.mapper.FeedbackReplyMapper;
 import com.campusvoice.mapper.FeedbackTagMapper;
 import com.campusvoice.mapper.StudentUserMapper;
+import com.campusvoice.mapper.StudentIdentityMapper;
+import com.campusvoice.mapper.RiskActionLogMapper;
+import com.campusvoice.mapper.SmsCodeMapper;
+import com.campusvoice.mapper.FeedbackUrgeMapper;
+import com.campusvoice.mapper.FeedbackCommentMapper;
+import com.campusvoice.entity.StudentIdentity;
 import com.campusvoice.util.JwtUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -61,6 +67,11 @@ class HttpStatusContractTest {
     @MockitoBean private FeedbackReplyMapper feedbackReplyMapper;
     @MockitoBean private FeedbackTagMapper feedbackTagMapper;
     @MockitoBean private StudentUserMapper studentUserMapper;
+    @MockitoBean private StudentIdentityMapper studentIdentityMapper;
+    @MockitoBean private RiskActionLogMapper riskActionLogMapper;
+    @MockitoBean private SmsCodeMapper smsCodeMapper;
+    @MockitoBean private FeedbackUrgeMapper feedbackUrgeMapper;
+    @MockitoBean private FeedbackCommentMapper feedbackCommentMapper;
 
     @BeforeEach
     void defaultAdminAccount() {
@@ -249,7 +260,7 @@ class HttpStatusContractTest {
                 post("/api/v1/admin/feedback/1/ai-draft"),
                 post("/api/v1/admin/feedback/1/reply").contentType(MediaType.APPLICATION_JSON).content("{}"),
                 post("/api/v1/admin/feedback/1/merge").contentType(MediaType.APPLICATION_JSON).content("{}"),
-                post("/api/v1/admin/feedback/1/reject").contentType(MediaType.APPLICATION_JSON).content("{}"),
+                post("/api/v1/admin/feedback/1/revoke").contentType(MediaType.APPLICATION_JSON).content("{}"),
                 get("/api/v1/admin/stats/overview")
         );
         for (MockHttpServletRequestBuilder req : requests) {
@@ -435,7 +446,23 @@ class HttpStatusContractTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400));
 
-        // 提交不存在的 tagId → 400
+        // 未完成学号/姓名/手机绑定提交 → 403 引导绑定
+        mockMvc.perform(post("/api/v1/student/feedback")
+                        .header("Authorization", student)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"标题\",\"content\":\"内容\",\"tagId\":999}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403))
+                .andExpect(jsonPath("$.message").value(containsString("绑定")));
+
+        // 已绑定后提交不存在的 tagId → 400
+        StudentIdentity bound = new StudentIdentity();
+        bound.setId(1L);
+        bound.setStudentUserId(1L);
+        bound.setStudentNoHmac("sn-hmac");
+        bound.setNameHmac("name-hmac");
+        bound.setPhoneHmac("phone-hmac");
+        when(studentIdentityMapper.selectByUserId(1L)).thenReturn(bound);
         mockMvc.perform(post("/api/v1/student/feedback")
                         .header("Authorization", student)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -473,5 +500,42 @@ class HttpStatusContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").exists())
                 .andExpect(jsonPath("$.provider").exists());
+    }
+
+    @Test
+    void rejectEndpointRemovedAndRevokeUsesPublicityPermission() throws Exception {
+        // 管理员“驳回”接口已移除
+        mockMvc.perform(post("/api/v1/admin/feedback/1/reject")
+                        .header("Authorization", "Bearer " + adminToken(1))
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isNotFound());
+
+        // 撤销已发布提交仅管理员可用（学生 token 403）
+        mockMvc.perform(post("/api/v1/admin/feedback/1/revoke")
+                        .header("Authorization", "Bearer " + studentToken(1))
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
+
+        // 管理员撤销不存在的意见 → 404
+        when(feedbackMapper.selectById(999L)).thenReturn(null);
+        mockMvc.perform(post("/api/v1/admin/feedback/999/revoke")
+                        .header("Authorization", "Bearer " + adminToken(1))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"测试\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
+
+        // 意见广场列表接口（学生 token）正常返回分页
+        when(feedbackMapper.selectPage(any(Page.class), any())).thenAnswer(inv -> {
+            Page<Feedback> p = inv.getArgument(0);
+            p.setRecords(List.of());
+            p.setTotal(0);
+            return p;
+        });
+        mockMvc.perform(get("/api/v1/student/feedback/square")
+                        .header("Authorization", "Bearer " + studentToken(1)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(0));
     }
 }

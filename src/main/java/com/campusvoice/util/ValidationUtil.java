@@ -41,6 +41,39 @@ public final class ValidationUtil {
         }
     }
 
+    /** 学号：归一化后 4~32 位字母/数字/下划线/短横线 */
+    public static void requireStudentNo(String normalized) {
+        if (normalized == null || normalized.isBlank()
+                || !normalized.matches("^[0-9A-Za-z_-]{4,32}$")) {
+            throw new BizException("学号格式不正确（4-32 位字母/数字）");
+        }
+    }
+
+    /** 真实姓名：归一化后 2~30 位中文/拉丁字母/间隔号 */
+    public static void requireRealName(String normalized) {
+        if (normalized == null || normalized.isBlank()
+                || !normalized.matches("^[\\p{IsHan}a-z·•]{2,30}$")) {
+            throw new BizException("姓名格式不正确（2-30 位中文或字母）");
+        }
+    }
+
+    /** 手机号：归一化后必须是 11 位中国大陆手机号 */
+    public static void requirePhone(String normalized) {
+        if (normalized == null || !normalized.matches("^1[3-9]\\d{9}$")) {
+            throw new BizException("手机号格式不正确");
+        }
+    }
+
+    /** 评论内容：必填且不超过 500 字（原文存储，不写时转义） */
+    public static void requireComment(String s) {
+        if (s == null || s.isBlank()) {
+            throw new BizException("评论内容必填");
+        }
+        if (s.length() > 500) {
+            throw new BizException("评论内容不超过 500 字");
+        }
+    }
+
     /** 分页参数校验：page >= 1，size 限制在 1..100，超出返回 400 */
     public static void requirePage(int page, int size) {
         if (page < 1) {

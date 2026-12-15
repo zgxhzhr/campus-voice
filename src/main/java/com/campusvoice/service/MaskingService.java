@@ -11,6 +11,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.Locale;
+import java.text.Normalizer;
 
 /**
  * 不可逆脱敏服务：SHA-256 + per-user salt + 应用级 pepper。
@@ -84,4 +86,55 @@ public class MaskingService {
 
     public String hashStudentId(String studentId, String salt) { return hash("sid:" + studentId, salt); }
     public String hashNickname(String nickname, String salt) { return hash("nick:" + nickname, salt); }
+
+    // ============================================================
+    // 匿名标识绑定（v1.2 拆分）：
+    // 1) 全局 pepper 的 HMAC-SHA256：学号/姓名/手机归一化后判重绑定，全局一致且不可逆；
+    // 2) per-user salt 的 SHA-256：仅用于脱敏展示（不参与判重）。
+    // ============================================================
+
+    /** 全局 pepper 的 HMAC-SHA256：同一 kind + 归一化值全局一致，用于学号/姓名/手机判重绑定 */
+    public String hmacIdentity(String kind, String normalizedValue) {
+        if (normalizedValue == null) return null;
+        return hmacSha256((kind == null ? "" : kind) + ":" + normalizedValue, pepper);
+    }
+
+    /** per-user salt 的 SHA-256：仅用于脱敏展示，不参与判重（不存明文） */
+    public String hashForDisplay(String kind, String normalizedValue, String perUserSalt) {
+        return hash((kind == null ? "" : kind) + ":" + normalizedValue, perUserSalt);
+    }
+
+    /** 归一化学号：NFKC、去空白、转大写 */
+    public static String normalizeStudentNo(String raw) {
+        if (raw == null) return null;
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+                .replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+    }
+
+    /** 归一化姓名：NFKC、去空白、拉丁字母转小写（中文不受影响） */
+    public static String normalizeName(String raw) {
+        if (raw == null) return null;
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+                .replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+    }
+
+    /** 归一化手机号：NFKC、去空白/连字符/括号、去 +86/86 前缀 */
+    public static String normalizePhone(String raw) {
+        if (raw == null) return null;
+        String s = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+                .replaceAll("[\\s\\-()]", "");
+        if (s.startsWith("+86")) s = s.substring(3);
+        else if (s.startsWith("86") && s.length() == 13) s = s.substring(2);
+        return s;
+    }
+
+    private static String hmacSha256(String message, String key) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            return HexFormat.of().formatHex(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException("HMAC-SHA256 计算失败", e);
+        }
+    }
 }

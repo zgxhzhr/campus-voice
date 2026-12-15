@@ -1,6 +1,7 @@
 package com.campusvoice.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.campusvoice.constant.RiskAction;
 import com.campusvoice.dto.TokenResponse;
 import com.campusvoice.entity.AdminUser;
 import com.campusvoice.entity.AuthSession;
@@ -36,11 +37,20 @@ public class AuthService {
     private final EmailService emailService;
     private final MaskingService maskingService;
     private final EncryptionService encryptionService;
+    private final EmailBlacklistService emailBlacklistService;
+    private final RiskControlService riskControlService;
     private final JwtUtil jwtUtil;
 
-    /** 发送验证码，dev 降级模式下返回验证码明文 */
+    /** 发送验证码：一次性邮箱黑名单 + IP/设备频控；dev 降级模式下返回验证码明文 */
     public String sendCode(String email) {
         ValidationUtil.requireEmail(email);
+        if (emailBlacklistService != null && emailBlacklistService.isDisposable(email)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持一次性/临时邮箱，请使用学校或常用邮箱");
+        }
+        if (riskControlService != null) {
+            riskControlService.assertEmailCodeSendAllowed();
+            riskControlService.record(RiskAction.SEND_EMAIL_CODE, null);
+        }
         return emailService.sendVerifyCode(email);
     }
 
@@ -52,6 +62,9 @@ public class AuthService {
     public TokenResponse verifyCode(String email, String code) {
         ValidationUtil.requireEmail(email);
         ValidationUtil.requireCode(code);
+        if (emailBlacklistService != null && emailBlacklistService.isDisposable(email)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持一次性/临时邮箱，请使用学校或常用邮箱");
+        }
         emailService.verifyCode(email, code);
 
         String emailHash = maskingService.hashUnsalted(email);
@@ -71,6 +84,9 @@ public class AuthService {
             }
         }
 
+        if (Boolean.TRUE.equals(user.getBanned())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "账号已被封禁，请联系管理员");
+        }
         // 每次登录创建独立会话：多设备/多标签页各自轮转，互不踢下线
         int sessionVersion = 0;
         String sid = createSession(user.getId(), JwtUtil.TYPE_STUDENT);
@@ -147,6 +163,9 @@ public class AuthService {
             if (user == null) {
                 throw new BizException(ErrorCode.UNAUTHORIZED, "账号不存在或已失效，请重新登录");
             }
+            if (Boolean.TRUE.equals(user.getBanned())) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "账号已被封禁，请联系管理员");
+            }
             if (authSessionMapper.rotate(sid, version) == 0) {
                 throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 已失效，请重新登录");
             }
@@ -181,6 +200,9 @@ public class AuthService {
             StudentUser user = studentMapper.selectById(userId);
             if (user == null) {
                 throw new BizException(ErrorCode.UNAUTHORIZED, "账号不存在或已失效，请重新登录");
+            }
+            if (Boolean.TRUE.equals(user.getBanned())) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "账号已被封禁，请联系管理员");
             }
             int current = user.getTokenVersion() == null ? 0 : user.getTokenVersion();
             if (version != current || studentMapper.rotateTokenVersion(userId, version) == 0) {

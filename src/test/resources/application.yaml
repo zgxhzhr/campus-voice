@@ -8,6 +8,7 @@ spring:
     password:
   sql:
     init:
+      encoding: UTF-8
       mode: never
   mail:
     host: localhost
@@ -47,6 +48,41 @@ security:
   daily-submit-limit: 5
   login-max-attempts: 5
   lock-minutes: 30
+  daily-urge-limit: 20
+  daily-submit-limit-per-ip: 20
+  daily-submit-limit-per-device: 20
+  daily-urge-limit-per-ip: 100
+  daily-urge-limit-per-device: 100
+  daily-comment-limit: 50
+  daily-comment-limit-per-ip: 200
+  daily-comment-limit-per-device: 200
+  send-code-limit-per-ip-per-hour: 20
+  send-code-limit-per-device-per-hour: 20
+  sms-send-limit-per-ip-per-hour: 20
+  sms-send-limit-per-device-per-hour: 20
+  sms-send-limit-per-student-per-hour: 10
+  bind-fail-limit: 5
+  bind-fail-window-minutes: 15
+  revoke-ban-threshold: 3
+  content-dedupe-hours: 24
+  publicity-days: 7
+  disposable-email-domains:
+
+sms:
+  provider: aliyun
+  webhook-url:
+  api-key:
+  dev-show-code: false
+  code-ttl-minutes: 10
+  cooldown-seconds: 60
+  max-attempts: 5
+  aliyun:
+    access-key-id:
+    access-key-secret:
+    sign-name:
+    template-code:
+    region-id: cn-hangzhou
+    endpoint: https://dysmsapi.aliyuncs.com
 
 upload:
   max-images-per-feedback: 5

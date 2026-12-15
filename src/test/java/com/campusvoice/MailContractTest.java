@@ -2,6 +2,7 @@ package com.campusvoice;
 
 import com.campusvoice.entity.EmailCode;
 import com.campusvoice.mapper.EmailCodeMapper;
+import com.campusvoice.mapper.RiskActionLogMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -29,6 +30,7 @@ class MailContractTest {
     @Autowired private MockMvc mockMvc;
     @MockitoBean private JavaMailSender mailSender;
     @MockitoBean private EmailCodeMapper emailCodeMapper;
+    @MockitoBean private RiskActionLogMapper riskActionLogMapper;
 
     @Test
     void smtpFailureDoesNotLeakDevCodeAndReturns503() throws Exception {

@@ -1,5 +1,6 @@
 package com.campusvoice.service;
 
+import com.campusvoice.constant.RiskAction;
 import com.campusvoice.dto.TokenResponse;
 import com.campusvoice.entity.AdminUser;
 import com.campusvoice.entity.AuthSession;
@@ -35,6 +36,8 @@ class AuthServiceRefreshTest {
     @Mock private EmailService emailService;
     @Mock private MaskingService maskingService;
     @Mock private EncryptionService encryptionService;
+    @Mock private EmailBlacklistService emailBlacklistService;
+    @Mock private RiskControlService riskControlService;
 
     private JwtUtil jwtUtil;
     private AuthService authService;
@@ -47,7 +50,7 @@ class AuthServiceRefreshTest {
         ReflectionTestUtils.setField(jwtUtil, "adminTtlHours", 12L);
         ReflectionTestUtils.setField(jwtUtil, "refreshTtlDays", 7L);
         authService = new AuthService(studentMapper, adminMapper, authSessionMapper, emailService,
-                maskingService, encryptionService, jwtUtil);
+                maskingService, encryptionService, emailBlacklistService, riskControlService, jwtUtil);
     }
 
     private static AuthSession session(String sid, Long userId, String type, int version, LocalDateTime expiresAt) {
@@ -185,6 +188,45 @@ class AuthServiceRefreshTest {
         BizException mismatch = assertThrows(BizException.class,
                 () -> authService.refresh(studentRefresh, JwtUtil.TYPE_STUDENT));
         assertEquals(ErrorCode.UNAUTHORIZED, mismatch.getCode());
+        verify(studentMapper, never()).rotateTokenVersion(any(), anyInt());
+    }
+
+    @Test
+    void sendCodeRejectsDisposableEmailBeforeSending() {
+        when(emailBlacklistService.isDisposable("a@mailinator.com")).thenReturn(true);
+        BizException e = assertThrows(BizException.class, () -> authService.sendCode("a@mailinator.com"));
+        assertEquals(ErrorCode.BAD_REQUEST, e.getCode());
+        verify(emailService, never()).sendVerifyCode(anyString());
+    }
+
+    @Test
+    void sendCodeAppliesRiskControlAndRecordsAttempt() {
+        when(emailBlacklistService.isDisposable("ok@example.edu.cn")).thenReturn(false);
+        when(emailService.sendVerifyCode("ok@example.edu.cn")).thenReturn("123456");
+        String dev = authService.sendCode("ok@example.edu.cn");
+        assertEquals("123456", dev);
+        verify(riskControlService).assertEmailCodeSendAllowed();
+        verify(riskControlService).record(RiskAction.SEND_EMAIL_CODE, null);
+    }
+
+    @Test
+    void bannedStudentCannotLoginOrRefresh() {
+        StudentUser banned = new StudentUser();
+        banned.setId(7L);
+        banned.setBanned(true);
+        when(studentMapper.selectOne(any())).thenReturn(banned);
+        BizException login = assertThrows(BizException.class,
+                () -> authService.verifyCode("banned@example.edu.cn", "123456"));
+        assertEquals(ErrorCode.FORBIDDEN, login.getCode());
+        assertTrue(login.getMessage().contains("封禁"));
+        verify(authSessionMapper, never()).insert(any(AuthSession.class));
+
+        String token = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT, 0);
+        when(studentMapper.selectById(7L)).thenReturn(banned);
+        BizException refresh = assertThrows(BizException.class,
+                () -> authService.refresh(token, JwtUtil.TYPE_STUDENT));
+        assertEquals(ErrorCode.UNAUTHORIZED, refresh.getCode());
+        assertTrue(refresh.getMessage().contains("封禁"));
         verify(studentMapper, never()).rotateTokenVersion(any(), anyInt());
     }
 }

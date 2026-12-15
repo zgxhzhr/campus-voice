@@ -637,7 +637,13 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/student/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅学生域） |
 | POST | `/api/v1/student/feedback` | ✅ | 提交意见（JSON；图片走独立上传接口） |
 | GET  | `/api/v1/student/feedback/mine` | ✅ | 我的意见列表 |
-| GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（含 `images` 数组） |
+| GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（本人或广场公开展示中的意见，含 `images` 数组） |
+| GET  | `/api/v1/student/feedback/square` | ✅ | 意见广场分页（`sort=hot` 按代催数权重 / `latest`） |
+| POST | `/api/v1/student/feedback/{id}/urge` | ✅ | 代催/附议提权（仅已绑定非本人学生，每人每条一次） |
+| GET/POST/DELETE | `/api/v1/student/feedback/{id}/comments[/{commentId}]` | ✅ | 广场评论列表/发表/删除本人评论（需绑定） |
+| POST | `/api/v1/student/auth/sms/send-code` | ✅ | 发送绑定手机短信验证码（学生 token） |
+| POST | `/api/v1/student/auth/identity/bind` | ✅ | 学号/姓名/手机绑定（手机号必填并短信验证） |
+| GET  | `/api/v1/student/auth/identity` | ✅ | 查询脱敏绑定状态 |
 | GET  | `/api/v1/student/feedback/{id}/replies` | ✅ | 回复历史 |
 | POST | `/api/v1/student/feedback/{id}/reply` | ✅ | 补充反馈 |
 | POST | `/api/v1/student/feedback/{id}/upload` | ✅ | 上传图片到 MinIO（multipart 字段 `file`，先建单后传图） |
@@ -665,7 +671,8 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/admin/feedback/{id}/ai-draft` | ✅ | AI 生成回复草稿 |
 | POST | `/api/v1/admin/feedback/{id}/reply` | ✅ | 发送最终回复 |
 | POST | `/api/v1/admin/feedback/{id}/merge` | ✅ | 合并相似意见 |
-| POST | `/api/v1/admin/feedback/{id}/reject` | ✅ | 下架敏感意见 |
+| POST | `/api/v1/admin/feedback/{id}/revoke` | ✅ | **撤销已发布提交**进入公示期 PUBLICITY（原 `/reject` 驳回已移除） |
+| GET/POST/DELETE | `/api/v1/admin/feedback/{id}/comments[/{commentId}]` | ✅ | 管理员查看/发表/删除评论（评论管理与审计） |
 | GET  | `/api/v1/admin/stats/overview` | ✅ | 基础统计面板 |
 
 ### 5.3 健康检查
@@ -687,7 +694,13 @@ PUT /api/v1/admin/feedback/{id}/status
 }
 ```
 
-后端校验目标状态是否符合状态机规则（见 BRD 第三节），不符合返回 400。
+后端校验目标状态是否符合状态机规则，不符合返回 400。
+
+**v1.2 状态机调整**：移除管理员「驳回」（不再产生 `REJECTED`）；新增 `PUBLICITY`（公示期）：
+- `PENDING/HANDLING/REPLIED/CLOSED → PUBLICITY`（管理员撤销已发布提交，写 `publicity_start_at/publicity_until/revoked_at/revoke_reason`，默认公示 7 天）；
+- `PUBLICITY → CLOSED`（结束公示归档）或 `PUBLICITY → PENDING`（恢复待处理）；
+- 公示期内广场只读展示（未过期），不可代催/评论；过期后广场与普通学生详情不可见（管理员仍可见）；
+- 历史 `REJECTED` 仅保留兼容（`REJECTED → PENDING`），管理员不再有驳回入口。
 
 ---
 
@@ -701,3 +714,51 @@ PUT /api/v1/admin/feedback/{id}/status
 | 敏感词检测 | "判断以下意见是否包含人身攻击、谣言、极端言论，列出关键词；不含则返回空列表。" |
 
 **所有 Prompt 和调用结果都在 `ai_audit_log.prompt_snippet` 和 `ai_output` 字段留痕**。
+
+
+---
+
+## 八、v1.2 匿名标识绑定与意见广场设计
+
+### 8.1 脱敏服务拆分（`MaskingService`）
+
+| 能力 | 算法 | 用途 | 是否可跨账号一致 |
+|---|---|---|---|
+| 全局身份摘要 | `HMAC-SHA256(pepper, kind + ":" + 归一化值)` | 学号/姓名/手机判重绑定（`student_identity.*_hmac`，学号与手机唯一），内容去重指纹 | 是（全局 pepper） |
+| 脱敏展示摘要 | `SHA-256(pepper + ":" + kind + ":" + 值 + ":" + per-user salt)` | `student_identity.*_display_hash`、匿名展示码 `displayCode`，仅脱敏展示 | 否（per-user salt） |
+| 邮箱查重/邮箱哈希 | SHA-256（兼容既有 `email_hash` 唯一索引） | 邮箱登录查找 | 是 |
+| 验证码 | `HMAC-SHA256(pepper, code)` + 常量时间比较 | 邮箱/短信验证码存储校验 | — |
+
+**归一化**：学号 NFKC + 去空白 + 大写；姓名 NFKC + 去空白 + 拉丁小写；手机 NFKC + 去空格/连字符/括号 + 去 `+86/86` 前缀并校验 `^1[3-9]\d{9}$`。不存学号/姓名/手机明文，仅存 HMAC 与 per-user salt 展示哈希。
+
+### 8.2 新增数据表/字段
+
+- `student_identity`：`student_user_id` 唯一；`student_no_hmac/name_hmac/phone_hmac`（学号/手机唯一、姓名索引）；`*_display_hash`；`bound_ip/bound_device`。
+- `sms_code`：`phone_hmac` + `code_hash` + `attempts` + `expires_at/used`；错误次数原子累加，达上限作废，一次性 `markUsed`。
+- `risk_action_log`：`action/student_id/ip/device_id/detail/created_at`，用于发送验证码小时频控、绑定失败限流、每日提交/代催/评论配额（学生/IP/设备）。
+- `feedback_urge`：`(feedback_id, student_id)` 唯一，代催记录；`feedback.urge_count` 原子累加，作为广场/管理员队列排序第一权重（其次 `comment_count`、`created_at`）。
+- `feedback_comment`：`author_role(STUDENT/ADMIN)/author_id/content(≤500)/deleted`；评论数 `feedback.comment_count` 原子维护，删除为逻辑删除。
+- `feedback` 新增列：`urge_count`、`comment_count`、`content_hash`、`publicity_start_at`、`publicity_until`、`revoked_at`、`revoke_reason`。
+
+### 8.3 绑定与风控流程
+
+1. 邮箱验证码登录（`verify-code`）→ 返回学生 token（未绑定状态）；
+2. 未绑定调用 `POST /student/feedback`（以及代催/评论/补充）→ **403** 引导绑定；
+3. `POST /student/auth/sms/send-code`（带 `X-Device-Id` 头更佳）→ 短信验证码（dev profile + `SMS_DEV_SHOW_CODE=true` 可回显 `devCode`；生产配置 `SMS_WEBHOOK_URL`）；同手机号 60s 冷却，IP/设备/学生小时频控；
+4. `POST /student/auth/identity/bind` → 校验短信验证码（错误 5 次作废 + 记录绑定失败）→ 归一化 + 全局 HMAC → 学号/手机重复返回 409 → 写入绑定；
+5. 绑定失败 5 次/15 分钟 → 429 限流；
+6. 一次性邮箱黑名单（内置常见临时邮箱 + `security.disposable-email-domains` 追加）在发送/校验邮箱验证码时拦截（400）；
+7. 提交意见：每日学生配额 + IP/设备配额 + 24h 内容去重（全局归一化标题+正文 HMAC）+ 尚未绑定 403；绑定成功后写入 `student_identity` 并记风控日志。
+
+### 8.4 管理员权限调整
+
+- **移除驳回**：删除 `/api/v1/admin/feedback/{id}/reject` 与 `FeedbackService.reject`；审计动作 `REJECT` 移除。
+- **撤销已发布提交**：`POST /api/v1/admin/feedback/{id}/revoke`（body `{reason?}`）→ `PUBLICITY` 公示期，仅更新状态/公示字段（防止覆盖并发代催/评论计数），写 `REVOKE_PUBLISHED` 审计（`old_value=旧状态`、`human_input=PUBLICITY:原因`、`executed_by=管理员ID`）。
+- **评论管理**：管理员可查看/发表/删除任意评论；管理员评论写 `COMMENT` 审计、删除写 `DELETE_COMMENT` 审计；学生仅可删除自己的评论，管理员评论返回展示名「管理员」、学生评论返回脱敏匿名名。
+
+
+### 8.5 账号封禁、阿里云短信与编码说明（v1.2 补充）
+
+- **自动封禁**：`FeedbackService.revokePublished` 在更新状态为 `PUBLICITY` 后统计该学生 `feedback` 中被撤销发布/历史驳回的数量（`FeedbackMapper.countRevokedByStudent`），达到 `security.revoke-ban-threshold`（默认 3）时调用 `StudentUserMapper.ban` 写入 `banned=1/banned_at/banned_reason`，并 `AuthSessionMapper.revokeAll(userId, STUDENT)` 吊销全部会话，写 `BAN_USER` 审计。`AuthService.verifyCode` 返回 403、`refresh` 返回 401、`JwtAuthInterceptor` 对已封禁学生 token 实时返回 403、`StudentIdentityService.requireBound` 也做封禁兜底；管理员通过 `PUT /api/v1/admin/students/{id}/unban` 解封。
+- **阿里云短信**：`SmsService` 默认 `sms.provider=aliyun`，使用 Dysmsapi `SendSms`（Version 2017-05-25，RPC 风格 HMAC-SHA1 签名、UTC Timestamp、SignatureNonce、TemplateParam `{"code":"xxxxxx"}`）；配置 `sms.aliyun.access-key-id/access-key-secret/sign-name/template-code/region-id/endpoint`（环境变量 `ALIYUN_SMS_*`）。响应 JSON `Code=OK` 视为成功，否则 503 并清理验证码记录；本地无 key 可用 dev profile + `SMS_DEV_SHOW_CODE=true` 回显；`SMS_WEBHOOK_URL` 保留为自定义网关兼容。
+- **初始化编码**：`spring.sql.init.encoding: UTF-8` 固定 SQL 初始化脚本按 UTF-8 读取，修复中文 Windows（JDK 默认 GBK）把预置分类名写成 `鏁欏` 等乱码的问题；旧库执行 `sql/fix_feedback_tag_encoding.sql`（`SET NAMES utf8mb4` + 5 条 UPDATE）修复，无需重建库；启动建议附加 `-Dfile.encoding=UTF-8`。

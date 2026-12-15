@@ -3,7 +3,9 @@ package com.campusvoice.interceptor;
 import com.campusvoice.entity.AdminUser;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
+import com.campusvoice.entity.StudentUser;
 import com.campusvoice.mapper.AdminUserMapper;
+import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
@@ -20,6 +22,7 @@ import java.time.LocalDateTime;
 public class JwtAuthInterceptor implements HandlerInterceptor {
     private final JwtUtil jwtUtil;
     private final AdminUserMapper adminMapper;
+    private final StudentUserMapper studentUserMapper;
 
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse resp, Object handler) {
@@ -48,6 +51,12 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
         }
         Long userId = jwtUtil.userId(claims);
         // 管理员 access token 吊销兜底：账号已删除/锁定（含旧弱口令停用、异常锁定）立即失效，不必等 12 小时过期
+        if (JwtUtil.TYPE_STUDENT.equals(type) && studentUserMapper != null) {
+            StudentUser student = studentUserMapper.selectById(userId);
+            if (student != null && Boolean.TRUE.equals(student.getBanned())) {
+                throw new BizException(ErrorCode.FORBIDDEN, "账号已被封禁，请联系管理员");
+            }
+        }
         if (JwtUtil.TYPE_ADMIN.equals(type)) {
             AdminUser admin = adminMapper.selectById(userId);
             if (admin == null) {

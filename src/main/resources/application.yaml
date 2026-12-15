@@ -11,6 +11,8 @@ spring:
     driver-class-name: com.mysql.cj.jdbc.Driver
   sql:
     init:
+      # 固定按 UTF-8 读取 schema.sql/data.sql，避免中文 Windows JDK 默认 GBK 导致分类名乱码
+      encoding: UTF-8
       mode: ${SQL_INIT_MODE:never}
       schema-locations: classpath:schema.sql
       data-locations: classpath:data.sql
@@ -69,6 +71,44 @@ security:
   daily-submit-limit: 5
   login-max-attempts: 5
   lock-minutes: 30
+  # ---- 身份绑定 / 意见广场 / 风控 ----
+  daily-urge-limit: ${DAILY_URGE_LIMIT:20}
+  daily-submit-limit-per-ip: ${DAILY_SUBMIT_LIMIT_PER_IP:20}
+  daily-submit-limit-per-device: ${DAILY_SUBMIT_LIMIT_PER_DEVICE:20}
+  daily-urge-limit-per-ip: ${DAILY_URGE_LIMIT_PER_IP:100}
+  daily-urge-limit-per-device: ${DAILY_URGE_LIMIT_PER_DEVICE:100}
+  daily-comment-limit: ${DAILY_COMMENT_LIMIT:50}
+  daily-comment-limit-per-ip: ${DAILY_COMMENT_LIMIT_PER_IP:200}
+  daily-comment-limit-per-device: ${DAILY_COMMENT_LIMIT_PER_DEVICE:200}
+  send-code-limit-per-ip-per-hour: ${SEND_CODE_LIMIT_PER_IP_PER_HOUR:20}
+  send-code-limit-per-device-per-hour: ${SEND_CODE_LIMIT_PER_DEVICE_PER_HOUR:20}
+  sms-send-limit-per-ip-per-hour: ${SMS_SEND_LIMIT_PER_IP_PER_HOUR:20}
+  sms-send-limit-per-device-per-hour: ${SMS_SEND_LIMIT_PER_DEVICE_PER_HOUR:20}
+  sms-send-limit-per-student-per-hour: ${SMS_SEND_LIMIT_PER_STUDENT_PER_HOUR:10}
+  bind-fail-limit: ${BIND_FAIL_LIMIT:5}
+  bind-fail-window-minutes: ${BIND_FAIL_WINDOW_MINUTES:15}
+  revoke-ban-threshold: ${REVOKE_BAN_THRESHOLD:3}
+  content-dedupe-hours: ${CONTENT_DEDUPE_HOURS:24}
+  publicity-days: ${PUBLICITY_DAYS:7}
+  disposable-email-domains: ${DISPOSABLE_EMAIL_DOMAINS:}
+
+# ---- 短信验证码（手机号绑定验证；未配置网关时仅 dev profile 显式开启才回显 devCode）----
+sms:
+  # 默认使用阿里云短信服务（Dysmsapi 2017-05-25）；创建 key 后通过环境变量注入即可生效
+  provider: ${SMS_PROVIDER:aliyun}
+  webhook-url: ${SMS_WEBHOOK_URL:}
+  api-key: ${SMS_API_KEY:}
+  dev-show-code: ${SMS_DEV_SHOW_CODE:false}
+  code-ttl-minutes: 10
+  cooldown-seconds: 60
+  max-attempts: 5
+  aliyun:
+    access-key-id: ${ALIYUN_SMS_ACCESS_KEY_ID:}
+    access-key-secret: ${ALIYUN_SMS_ACCESS_KEY_SECRET:}
+    sign-name: ${ALIYUN_SMS_SIGN_NAME:}
+    template-code: ${ALIYUN_SMS_TEMPLATE_CODE:}
+    region-id: ${ALIYUN_SMS_REGION_ID:cn-hangzhou}
+    endpoint: ${ALIYUN_SMS_ENDPOINT:https://dysmsapi.aliyuncs.com}
 
 # ---- 上传限制 ----
 upload:

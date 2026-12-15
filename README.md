@@ -129,12 +129,15 @@ AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大�
 |---|---|
 | 匿名标识（学号/姓名/手机） | `MaskingService`：SHA-256 + per-user salt，**不可逆** |
 | 邮箱 | `EncryptionService`：AES-256-GCM **可逆**加密（发通知时解密），不落明文 |
-| 管理员密码 | BCrypt；初始管理员由 `ADMIN_INIT_PASSWORD(_HASH)` 创建，旧库遗留 `admin123` 弱口令会被自动重置或停用 |
+| 管理员密码 | BCrypt；初始管理员由 `ADMIN_INIT_PASSWORD(_HASH)` 创建，旧库遗留默认弱口令会被自动重置或停用 |
+| 账号封禁 | 同一学生意见被多次撤销发布/驳回达到阈值（默认 3 次）自动封禁，登录/刷新/提交/代催/评论均拒绝；管理员可 `PUT /api/v1/admin/students/{id}/unban` 解封 |
 | 学生数据可见性 | 只能通过匿名 token 查询自己提交的意见 |
 | 敏感内容 | 参数/Header 过滤（`XssFilter`）、参数化查询防注入；后端原样存储文本，XSS 由前端输出编码负责 |
-| 防刷 | 验证码 10 分钟有效、单验证码最多错误 5 次即作废（次数持久化于 `email_code.attempts`）、同邮箱每日提交上限可配置（默认 5 条）、验证码接口 60s 冷却 |
+| 防刷 | 验证码 10 分钟有效、单验证码最多错误 5 次即作废（持久化 `email_code.attempts`）、每日提交/代催/评论配额（学生/IP/设备）、一次性邮箱黑名单、IP/设备小时频控、绑定失败 5 次/15 分钟限流、24h 内容去重、验证码接口 60s 冷却 |
 | 防爆破 | 管理员登录 5 次失败锁定 30 分钟（原子 SQL 计数，事务异常不回滚）；refresh token 按登录会话单次轮转（同账号多设备/多标签页各自独立，不互踢下线），管理员被锁定/删除后 access token 也立即失效 |
 | 图片 | 上传按魔数 + 可解码校验仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG 与伪装文件）、单张 ≤5MB、每单最多 5 张/累计 25MB（落库前加行锁复核）；私有 bucket 下详情返回按对外 Host 签名的短时效预签名 URL |
+| 匿名身份绑定 | 邮箱登录后须绑定学号/姓名/手机（手机号必填且短信验证码验证）；学号/姓名/手机归一化后以全局 pepper HMAC-SHA256 判重，per-user salt SHA-256 仅脱敏展示；未绑定提交/代催/评论返回 403 引导绑定 |
+| 意见广场 | 已绑定学生可代催他人意见（每人每条一次，代催数计入广场/管理员队列排序权重）并评论；管理员可撤销已发布提交进入 PUBLICITY 公示期（移除原驳回权限） |
 | AI 审计 | 所有 AI 调用与人工修改写 `ai_audit_log`（`feedback_id`、`old_value`、`executed_by` 等完整留痕，写入失败重试并 ERROR 告警） |
 
 > 代码审查与前端联调发现的阻断/高危问题已按 [10 后端修改文档](docs/10_后端修改文档.md)（BACKEND-FIX-v1.0）全部修复；第二轮审查（C1/M1-M5/Minor）修复也已完成，回归测试见 `src/test/`（全量通过）。
@@ -175,6 +178,13 @@ cd campus-voice
 MYSQL_PASSWORD=你的MySQL密码
 JWT_SECRET=至少32字节随机字符串
 MASKING_PEPPER=脱敏固定盐（非空且长度≥16，否则启动失败）
+# 短信验证码默认阿里云短信 Dysmsapi（创建 key 后注入即可生效）
+ALIYUN_SMS_ACCESS_KEY_ID=xxx
+ALIYUN_SMS_ACCESS_KEY_SECRET=xxx
+ALIYUN_SMS_SIGN_NAME=校园之声
+ALIYUN_SMS_TEMPLATE_CODE=SMS_123456789   # 模板变量名 code
+SMS_DEV_SHOW_CODE=false      # 仅 dev profile 显式 true 才回显短信验证码
+# 可选：SMS_WEBHOOK_URL/SMS_API_KEY（自定义网关，优先于阿里云）、REVOKE_BAN_THRESHOLD=3
 ENCRYPTION_MASTER_KEY=Base64编码的32字节AES密钥
 SQL_INIT_MODE=always          # 仅首次启动建表与初始化，之后改为 never
 MAIL_DEV_SHOW_CODE=false      # 生产必须关闭验证码回显（默认 false；仅 dev profile 显式开启才回显）
@@ -199,7 +209,9 @@ set SPRING_PROFILES_ACTIVE=dev && set MAIL_DEV_SHOW_CODE=true && set MANAGEMENT_
 
 > 生产/非 dev 环境 SMTP 失败时 `send-code` 明确返回 503 且不含 `devCode`，不再降级回显。未配置 SMTP 时 `/actuator/health` 会因 MailHealthIndicator 连接失败而返回 503/DOWN，本地演示可加 `MANAGEMENT_HEALTH_MAIL_ENABLED=false` 关闭邮件健康项。
 
-**旧库升级**：旧数据库（使用 22dcbb3/4831187 期 `schema.sql` 初始化）需先执行迁移脚本 `sql/migration_v1.1.sql`（新增 `token_version`/`attempts`/`old_value`/`auth_session`、`email_hash` 去重后改唯一索引、停用旧弱口令管理员），再启动应用；新库直接使用更新后的 `schema.sql` 即可。
+**旧库升级**：旧数据库（使用 22dcbb3/4831187 期 `schema.sql` 初始化）需按顺序执行迁移脚本 `sql/migration_v1.1.sql`、`sql/migration_v1.2.sql`（后者新增 `student_identity/sms_code/risk_action_log/feedback_urge/feedback_comment` 表与 `feedback` 代催/评论/去重/公示期字段），再启动应用；新库直接使用更新后的 `schema.sql`（14 张表）即可。
+
+**中文乱码修复**：`application.yaml` 已固定 `spring.sql.init.encoding: UTF-8`；建议启动加 `-Dfile.encoding=UTF-8`。已初始化旧库若分类名显示 `鏁欏` 等乱码，执行 `mysql --default-character-set=utf8mb4 -u root -p campus_voice < sql/fix_feedback_tag_encoding.sql`。详细说明见部署手册。
 
 ```bash
 # 测试
@@ -255,8 +267,14 @@ campus-voice/
 | `POST` | `/api/v1/student/auth/send-code` | 发送邮箱验证码（SMTP 失败返回 503；仅 dev profile 显式开启才回显 `devCode`） |
 | `POST` | `/api/v1/student/auth/verify-code` | 验证码校验 → 返回匿名 token + refreshToken |
 | `POST` | `/api/v1/student/auth/refresh-token` | 刷新 token（按登录会话单次轮转，多设备互不影响） |
+| `POST` | `/api/v1/student/auth/sms/send-code` | 发送绑定手机短信验证码（需学生 token；dev 显式开启可回显） |
+| `POST` | `/api/v1/student/auth/identity/bind` | 完成学号/姓名/手机（短信验证）绑定 |
+| `GET` | `/api/v1/student/auth/identity` | 查询脱敏绑定状态 |
 | `POST` | `/api/v1/student/feedback` | 提交意见（自动触发 AI 分类/情绪/敏感词） |
 | `GET` | `/api/v1/student/feedback/mine` | 我的意见列表（凭匿名 token） |
+| `GET` | `/api/v1/student/feedback/square` | 意见广场列表（`sort=hot` 按代催数权重） |
+| `POST` | `/api/v1/student/feedback/{id}/urge` | 代催/附议提权（已绑定、非本人、每人一次） |
+| `GET`/`POST`/`DELETE` | `/api/v1/student/feedback/{id}/comments[/{commentId}]` | 广场评论列表/发表/删除本人评论 |
 | `GET` | `/api/v1/student/feedback/{id}` | 意见详情（含 `images`；回复历史另调 `/replies`） |
 | `POST` | `/api/v1/student/feedback/{id}/reply` | 学生补充反馈 |
 | `GET` | `/api/v1/student/tags/suggest` | AI 标签补全 |
@@ -284,7 +302,9 @@ campus-voice/
 | `POST` | `/api/v1/admin/feedback/{id}/ai-draft` | 生成回复草稿 |
 | `POST` | `/api/v1/admin/feedback/{id}/reply` | 发送最终回复 |
 | `POST` | `/api/v1/admin/feedback/{id}/merge` | 合并相似意见 |
-| `POST` | `/api/v1/admin/feedback/{id}/reject` | 下架敏感意见 |
+| `POST` | `/api/v1/admin/feedback/{id}/revoke` | 撤销已发布提交进入 PUBLICITY 公示期（替代原驳回；同一学生多次违规自动封禁） |
+| `PUT` | `/api/v1/admin/students/{id}/unban` | 管理员解除自动封禁 |
+| `GET`/`POST`/`DELETE` | `/api/v1/admin/feedback/{id}/comments[/{commentId}]` | 管理员查看/发表/删除评论 |
 | `GET` | `/api/v1/admin/stats/overview` | 基础统计面板 |
 
 **运维**

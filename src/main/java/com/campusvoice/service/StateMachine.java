@@ -13,11 +13,16 @@ import java.util.Set;
  */
 @Component
 public class StateMachine {
+    /**
+     * v1.2 调整：管理员不再拥有“驳回”权限（不再进入 REJECTED）；改为“撤销已发布提交”进入 PUBLICITY 公示期。
+     * 历史 REJECTED 数据仅保留恢复待处理入口；PUBLICITY 公示期结束后可归档 CLOSED 或恢复 PENDING。
+     */
     private static final Map<FeedbackStatus, Set<FeedbackStatus>> ALLOWED = Map.of(
-            FeedbackStatus.PENDING,   Set.of(FeedbackStatus.HANDLING, FeedbackStatus.REJECTED),
-            FeedbackStatus.HANDLING,  Set.of(FeedbackStatus.REPLIED, FeedbackStatus.PENDING),
-            FeedbackStatus.REPLIED,   Set.of(FeedbackStatus.CLOSED, FeedbackStatus.HANDLING),
-            FeedbackStatus.CLOSED,    Set.of(FeedbackStatus.PENDING),
+            FeedbackStatus.PENDING,   Set.of(FeedbackStatus.HANDLING, FeedbackStatus.PUBLICITY),
+            FeedbackStatus.HANDLING,  Set.of(FeedbackStatus.REPLIED, FeedbackStatus.PENDING, FeedbackStatus.PUBLICITY),
+            FeedbackStatus.REPLIED,   Set.of(FeedbackStatus.CLOSED, FeedbackStatus.HANDLING, FeedbackStatus.PUBLICITY),
+            FeedbackStatus.CLOSED,    Set.of(FeedbackStatus.PENDING, FeedbackStatus.PUBLICITY),
+            FeedbackStatus.PUBLICITY, Set.of(FeedbackStatus.CLOSED, FeedbackStatus.PENDING),
             FeedbackStatus.REJECTED,  Set.of(FeedbackStatus.PENDING),
             FeedbackStatus.MERGED,    Set.of()
     );

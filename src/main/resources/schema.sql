@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS student_user (
     salt            VARCHAR(64)  NOT NULL COMMENT 'per-user 随机盐 64 hex',
     email_verified  TINYINT(1)   NOT NULL DEFAULT 1,
     token_version   INT          NOT NULL DEFAULT 0 COMMENT 'refresh token 轮转版本',
+    banned          TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '多次被撤销/驳回后封禁账号',
+    banned_at       DATETIME     NULL COMMENT '封禁时间',
+    banned_reason   VARCHAR(255) NULL COMMENT '封禁原因',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_anonymous_id (anonymous_id),
@@ -53,10 +56,17 @@ CREATE TABLE IF NOT EXISTS feedback (
     tag_id          TINYINT      NULL COMMENT '分类结果（AI 初判，可人工修改）',
     emotion         VARCHAR(16)  NULL COMMENT 'POSITIVE/NEGATIVE/NEUTRAL',
     emotion_score   DECIMAL(3,2) NULL COMMENT '情绪强度 0-1',
-    status          VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/HANDLING/REPLIED/CLOSED/REJECTED/MERGED',
+    status          VARCHAR(16)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/HANDLING/REPLIED/CLOSED/PUBLICITY/REJECTED(历史)/MERGED',
     ai_confidence   DECIMAL(3,2) NULL COMMENT 'AI 分类置信度 <0.7 标记待人工',
     merged_from_id  BIGINT       NULL COMMENT '被合并时指向主意见',
     ai_flagged      VARCHAR(255) NULL COMMENT 'AI 敏感词命中，逗号分隔',
+    urge_count      INT          NOT NULL DEFAULT 0 COMMENT '代催/附议数（计入广场与管理员队列排序权重）',
+    comment_count   INT          NOT NULL DEFAULT 0 COMMENT '评论数',
+    content_hash    VARCHAR(64)  NULL COMMENT 'HMAC(pepper, 归一化标题+正文)，用于内容去重',
+    publicity_start_at DATETIME  NULL COMMENT '撤销已发布提交进入公示期的开始时间',
+    publicity_until DATETIME     NULL COMMENT '公示期截止时间',
+    revoked_at      DATETIME     NULL COMMENT '撤销发布时间',
+    revoke_reason   VARCHAR(255) NULL COMMENT '撤销发布原因',
     deleted         TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '逻辑删除（管理员软删除）',
     created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -64,6 +74,8 @@ CREATE TABLE IF NOT EXISTS feedback (
     INDEX idx_tag_id (tag_id),
     INDEX idx_status (status),
     INDEX idx_emotion (emotion),
+    INDEX idx_urge_count (urge_count),
+    INDEX idx_content_hash (content_hash),
     INDEX idx_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='意见主表';
 
@@ -138,3 +150,78 @@ CREATE TABLE IF NOT EXISTS auth_session (
     INDEX idx_auth_session_user (user_id, user_type),
     INDEX idx_auth_session_expires (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='登录会话（多会话 refresh token 轮转）';
+
+
+-- 学生实名身份绑定（全局 pepper HMAC 用于学号/姓名/手机判重；per-user salt SHA-256 仅脱敏展示）
+CREATE TABLE IF NOT EXISTS student_identity (
+    id                      BIGINT AUTO_INCREMENT PRIMARY KEY,
+    student_user_id         BIGINT       NOT NULL,
+    student_no_hmac         VARCHAR(64)  NOT NULL COMMENT 'HMAC-SHA256(pepper, 归一化学号)，全局唯一判重',
+    name_hmac               VARCHAR(64)  NOT NULL COMMENT 'HMAC-SHA256(pepper, 归一化姓名)，全局判重',
+    phone_hmac              VARCHAR(64)  NOT NULL COMMENT 'HMAC-SHA256(pepper, 归一化手机号)，全局唯一判重',
+    student_no_display_hash VARCHAR(64)  NULL COMMENT 'per-user salt SHA-256，仅脱敏展示',
+    name_display_hash       VARCHAR(64)  NULL COMMENT 'per-user salt SHA-256，仅脱敏展示',
+    phone_display_hash      VARCHAR(64)  NULL COMMENT 'per-user salt SHA-256，仅脱敏展示',
+    bound_ip                VARCHAR(64)  NULL,
+    bound_device            VARCHAR(128) NULL,
+    created_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_identity_user (student_user_id),
+    UNIQUE KEY uk_identity_student_no (student_no_hmac),
+    UNIQUE KEY uk_identity_phone (phone_hmac),
+    INDEX idx_identity_name (name_hmac)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生身份绑定（学号/姓名/手机）';
+
+-- 短信验证码（手机号绑定验证；手机号仅存 HMAC，不存明文）
+CREATE TABLE IF NOT EXISTS sms_code (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    phone_hmac      VARCHAR(64)  NOT NULL COMMENT 'HMAC-SHA256(pepper, 归一化手机号)',
+    code_hash       VARCHAR(128) NOT NULL COMMENT '验证码 HMAC-SHA256 哈希',
+    attempts        INT          NOT NULL DEFAULT 0 COMMENT '错误次数（达上限作废）',
+    expires_at      DATETIME     NOT NULL,
+    used            TINYINT(1)   NOT NULL DEFAULT 0,
+    request_ip      VARCHAR(64)  NULL,
+    device_id       VARCHAR(128) NULL,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_sms_phone (phone_hmac, created_at),
+    INDEX idx_sms_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='短信验证码';
+
+-- 风控行为日志（IP/设备/绑定失败/每日配额计数依据）
+CREATE TABLE IF NOT EXISTS risk_action_log (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    action      VARCHAR(32)  NOT NULL COMMENT 'SEND_EMAIL_CODE/SEND_SMS_CODE/SUBMIT_FEEDBACK/URGE_FEEDBACK/COMMENT_FEEDBACK/IDENTITY_BIND_FAIL/IDENTITY_BIND_SUCCESS',
+    student_id  BIGINT       NULL,
+    ip          VARCHAR(64)  NULL,
+    device_id   VARCHAR(128) NULL,
+    detail      VARCHAR(128) NULL,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_risk_action_time (action, created_at),
+    INDEX idx_risk_student (action, student_id, created_at),
+    INDEX idx_risk_ip (action, ip, created_at),
+    INDEX idx_risk_device (action, device_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='风控行为日志（频控与配额）';
+
+-- 意见代催/附议（同一用户对同一意见只能代催一次；代催数计入 feedback.urge_count 排序权重）
+CREATE TABLE IF NOT EXISTS feedback_urge (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    feedback_id BIGINT NOT NULL,
+    student_id  BIGINT NOT NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_urge_feedback_student (feedback_id, student_id),
+    INDEX idx_urge_feedback (feedback_id),
+    INDEX idx_urge_student (student_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='意见代催（附议提权）';
+
+-- 意见广场评论（学生/管理员均可评论；作者展示用匿名标识）
+CREATE TABLE IF NOT EXISTS feedback_comment (
+    id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    feedback_id BIGINT       NOT NULL,
+    author_role VARCHAR(16)  NOT NULL COMMENT 'STUDENT / ADMIN',
+    author_id   BIGINT       NOT NULL,
+    content     VARCHAR(500) NOT NULL,
+    deleted     TINYINT(1)   NOT NULL DEFAULT 0,
+    created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_comment_feedback (feedback_id, created_at),
+    INDEX idx_comment_author (author_role, author_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='意见广场评论';

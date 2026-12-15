@@ -5,6 +5,7 @@ import com.campusvoice.entity.Feedback;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 import java.util.List;
 import java.util.Map;
@@ -26,6 +27,23 @@ public interface FeedbackMapper extends BaseMapper<Feedback> {
 
     @Select("SELECT status, COUNT(*) AS cnt FROM feedback WHERE deleted=0 GROUP BY status")
     List<Map<String, Object>> countByStatus();
+
+    /** 统计某学生被撤销发布/驳回（历史）的意见数，用于多次违规自动封禁 */
+    @Select("SELECT COUNT(*) FROM feedback WHERE student_id = #{studentId} AND deleted = 0 " +
+            "AND (status = 'REJECTED' OR (status = 'PUBLICITY' AND revoked_at IS NOT NULL))")
+    long countRevokedByStudent(@Param("studentId") Long studentId);
+
+    /** 代催数原子 +1（作为广场与管理员队列排序权重） */
+    @Update("UPDATE feedback SET urge_count = urge_count + 1 WHERE id = #{id} AND deleted = 0")
+    int incrementUrgeCount(@Param("id") Long id);
+
+    /** 评论数原子 +1 */
+    @Update("UPDATE feedback SET comment_count = comment_count + 1 WHERE id = #{id} AND deleted = 0")
+    int incrementCommentCount(@Param("id") Long id);
+
+    /** 评论删除后评论数 -1（不小于 0） */
+    @Update("UPDATE feedback SET comment_count = CASE WHEN comment_count > 0 THEN comment_count - 1 ELSE 0 END WHERE id = #{id}")
+    int decrementCommentCount(@Param("id") Long id);
 
     /** 按每条意见的首次管理员回复时间计算平均处理时效（避免多条回复重复计数） */
     @Select("SELECT ROUND(AVG(TIMESTAMPDIFF(HOUR, t.created_at, t.first_reply_at)), 2) AS avg_hours " +
