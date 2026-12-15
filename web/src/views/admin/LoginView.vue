@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { adminApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import InlineNotice from '@/components/InlineNotice.vue'
+import { errorMessage } from '@/utils/errors'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -28,7 +29,7 @@ async function submit() {
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/admin'
     await router.replace(redirect)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '登录失败'
+    error.value = errorMessage(e, '登录失败')
   } finally {
     pending.value = false
   }

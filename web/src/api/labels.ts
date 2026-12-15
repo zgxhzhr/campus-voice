@@ -9,7 +9,8 @@ export const STATUS_LABEL: Record<FeedbackStatus, string> = {
   HANDLING: '处理中',
   REPLIED: '已回复',
   CLOSED: '已关闭',
-  REJECTED: '已驳回',
+  PUBLICITY: '公示中',
+  REJECTED: '已失效',
   MERGED: '已合并',
 }
 
@@ -18,12 +19,18 @@ export const STATUS_COLOR: Record<FeedbackStatus, string> = {
   HANDLING: 'var(--amber)',
   REPLIED: 'var(--indigo)',
   CLOSED: 'var(--moss)',
+  PUBLICITY: 'var(--plum)',
   REJECTED: 'var(--seal)',
   MERGED: 'var(--ink-faint)',
 }
 
 export const STATUS_OPTIONS: { value: FeedbackStatus; label: string }[] = (
   Object.keys(STATUS_LABEL) as FeedbackStatus[]
+).map((value) => ({ value, label: STATUS_LABEL[value] }))
+
+/** 意见广场可筛选的状态：不包含历史 REJECTED 与已合并 MERGED */
+export const SQUARE_STATUS_OPTIONS: { value: FeedbackStatus; label: string }[] = (
+  ['PENDING', 'HANDLING', 'REPLIED', 'CLOSED', 'PUBLICITY'] as FeedbackStatus[]
 ).map((value) => ({ value, label: STATUS_LABEL[value] }))
 
 /** 分类兜底：接口失败或加载前使用；成功后由 GET /api/v1/tags 覆盖 */
@@ -85,7 +92,8 @@ export function emotionName(emotion: Emotion | null | undefined): string {
 }
 
 /** 后端 LocalDateTime 序列化为 `2026-12-14T01:36:04`（无时区后缀），按本地时间解析 */
-export function formatTime(value: string): string {
+export function formatTime(value?: string | null): string {
+  if (!value) return '—'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return value
   const pad = (n: number) => String(n).padStart(2, '0')

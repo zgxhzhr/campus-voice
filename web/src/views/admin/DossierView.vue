@@ -11,9 +11,11 @@ import {
   tagOptions,
   tagName,
 } from '@/api/labels'
+import { errorMessage } from '@/utils/errors'
 import StampBadge from '@/components/StampBadge.vue'
 import FieldRow from '@/components/FieldRow.vue'
 import InlineNotice from '@/components/InlineNotice.vue'
+import CommentSection from '@/components/CommentSection.vue'
 
 const route = useRoute()
 
@@ -24,11 +26,13 @@ const loading = ref(false)
 const error = ref('')
 const actionError = ref('')
 const aiNotice = ref('')
+const unbanNotice = ref('')
+const unbanError = ref('')
 const busy = ref(false)
 
 const replyText = ref('')
-const rejectReason = ref('')
-const rejectOpen = ref(false)
+const revokeReason = ref('')
+const revokeOpen = ref(false)
 const selectedSimilar = ref<number[]>([])
 
 const id = computed(() => String(route.params.id || ''))
@@ -36,15 +40,39 @@ const status = computed(() => detail.value?.status)
 
 const canAccept = computed(() => status.value === 'PENDING')
 const canReply = computed(() => status.value === 'HANDLING')
-const canReject = computed(() => status.value === 'PENDING')
-const canArchive = computed(() => status.value === 'REPLIED')
+const canArchive = computed(() => status.value === 'REPLIED' || status.value === 'PUBLICITY')
+const canReopen = computed(() => status.value === 'REPLIED')
+const canReopenPending = computed(
+  () => status.value === 'CLOSED' || status.value === 'REJECTED' || status.value === 'PUBLICITY',
+)
+const canRevoke = computed(() =>
+  ['PENDING', 'HANDLING', 'REPLIED', 'CLOSED'].includes(status.value ?? ''),
+)
 const canMerge = computed(() => status.value === 'PENDING' || status.value === 'HANDLING')
 const showActions = computed(
-  () => canAccept.value || canReply.value || canReject.value || canArchive.value,
+  () =>
+    canAccept.value ||
+    canReply.value ||
+    canArchive.value ||
+    canReopen.value ||
+    canReopenPending.value ||
+    canRevoke.value,
 )
+const actionTitle = computed(() => {
+  if (canReply.value) return '回复学生'
+  if (status.value === 'PUBLICITY') return '公示期操作'
+  if (status.value === 'CLOSED') return '已关闭'
+  if (status.value === 'REJECTED') return '历史无效意见'
+  if (canArchive.value) return '已回复'
+  return '处理这条意见'
+})
 
 function notifyQueue() {
   window.dispatchEvent(new CustomEvent('cv:feedback-changed'))
+}
+
+function onCommentCount(count: number) {
+  if (detail.value) detail.value.commentCount = count
 }
 
 async function load() {
@@ -62,7 +90,7 @@ async function load() {
     replies.value = replyList
     similar.value = similarList
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    error.value = errorMessage(e, '加载失败')
     detail.value = null
   } finally {
     loading.value = false
@@ -77,7 +105,7 @@ async function run(fn: () => Promise<unknown>) {
     await load()
     notifyQueue()
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : '操作失败'
+    actionError.value = errorMessage(e, '操作失败')
   } finally {
     busy.value = false
   }
@@ -104,21 +132,42 @@ function accept() {
 function archive() {
   const target = detail.value
   if (!target) return
-  void run(() => adminApi.updateStatus(target.id, 'CLOSED', '确认解决'))
+  void run(() =>
+    adminApi.updateStatus(target.id, 'CLOSED', target.status === 'PUBLICITY' ? '公示归档' : '确认解决'),
+  )
 }
 
-function reject() {
+function backToPending() {
   const target = detail.value
   if (!target) return
-  if (!rejectReason.value.trim()) {
-    actionError.value = '下架需要填写原因。'
+  void run(() => adminApi.updateStatus(target.id, 'PENDING', '退回待处理'))
+}
+
+function reopenHandling() {
+  const target = detail.value
+  if (!target) return
+  void run(() => adminApi.updateStatus(target.id, 'HANDLING', '重新处理'))
+}
+
+function reopenPending() {
+  const target = detail.value
+  if (!target) return
+  const reason = target.status === 'CLOSED' ? '重新打开' : '恢复待处理'
+  void run(() => adminApi.updateStatus(target.id, 'PENDING', reason))
+}
+
+function submitRevoke() {
+  const target = detail.value
+  if (!target) return
+  if (revokeReason.value.trim().length > 200) {
+    actionError.value = '撤销原因不超过 200 字'
     return
   }
-  const reason = rejectReason.value.trim()
+  const reason = revokeReason.value.trim()
   void run(async () => {
-    await adminApi.reject(target.id, reason)
-    rejectOpen.value = false
-    rejectReason.value = ''
+    await adminApi.revoke(target.id, reason || undefined)
+    revokeOpen.value = false
+    revokeReason.value = ''
   })
 }
 
@@ -139,10 +188,22 @@ function mergeSimilar() {
   void run(() => adminApi.merge(target.id, ids))
 }
 
-function backToPending() {
+async function unbanStudent() {
   const target = detail.value
-  if (!target) return
-  void run(() => adminApi.updateStatus(target.id, 'PENDING', '退回待处理'))
+  if (!target || target.studentId == null) return
+  const ok = window.confirm(`确认解除学生 #${target.studentId} 的封禁？解除后该学生可重新登录。`)
+  if (!ok) return
+  unbanNotice.value = ''
+  unbanError.value = ''
+  busy.value = true
+  try {
+    await adminApi.unbanStudent(target.studentId)
+    unbanNotice.value = '已解除封禁，学生可重新登录'
+  } catch (e) {
+    unbanError.value = errorMessage(e, '解除封禁失败')
+  } finally {
+    busy.value = false
+  }
 }
 
 async function generateDraft() {
@@ -154,7 +215,7 @@ async function generateDraft() {
     const res = await adminApi.aiDraft(target.id)
     replyText.value = res.draft
   } catch (e) {
-    aiNotice.value = e instanceof Error ? e.message : 'AI 暂时不可用，可以手写回复或换个时间再试。'
+    aiNotice.value = errorMessage(e, 'AI 暂时不可用，可以手写回复或换个时间再试。')
   } finally {
     busy.value = false
   }
@@ -176,9 +237,12 @@ function sendReply() {
 
 watch(id, () => {
   replyText.value = ''
-  rejectOpen.value = false
+  revokeOpen.value = false
+  revokeReason.value = ''
   aiNotice.value = ''
   actionError.value = ''
+  unbanNotice.value = ''
+  unbanError.value = ''
   selectedSimilar.value = []
   void load()
 })
@@ -210,7 +274,11 @@ onMounted(() => {
         <p>{{ detail.content }}</p>
       </section>
 
-      <section v-if="detail.images && detail.images.length" aria-label="意见图片" class="dossier__images">
+      <section
+        v-if="detail.images && detail.images.length"
+        aria-label="意见图片"
+        class="dossier__images"
+      >
         <h2 class="dossier__h">图片</h2>
         <div class="img-grid">
           <a
@@ -224,6 +292,14 @@ onMounted(() => {
             <img :src="img.url" :alt="img.fileName || '意见附图'" loading="lazy" />
           </a>
         </div>
+      </section>
+
+      <section v-if="detail.status === 'PUBLICITY'" class="publicity" aria-label="公示期信息">
+        <h2 class="dossier__h">公示期</h2>
+        <p><strong>公示中</strong> · 公示至 {{ formatTime(detail.publicityUntil) }}</p>
+        <p v-if="detail.revokeReason">撤销原因：{{ detail.revokeReason }}</p>
+        <p v-if="detail.revokedAt" class="faint">撤销时间：{{ formatTime(detail.revokedAt) }}</p>
+        <p class="faint">公示期内广场只读展示，不可代催、评论或补充信息。</p>
       </section>
 
       <hr class="rule" />
@@ -270,9 +346,15 @@ onMounted(() => {
         <FieldRow label="标记">
           <span class="faint">{{ detail.aiFlagged || '无敏感标记' }}</span>
         </FieldRow>
+        <FieldRow label="互动">
+          <span class="faint">
+            代催 <b class="num">{{ detail.urgeCount ?? 0 }}</b> · 评论
+            <b class="num">{{ detail.commentCount ?? 0 }}</b>
+          </span>
+        </FieldRow>
       </section>
 
-      <template v-if="similar.length">
+      <template v-if="similar.length && canMerge">
         <hr class="rule" />
         <section aria-label="相似意见">
           <h2 class="dossier__h">相似意见</h2>
@@ -289,12 +371,11 @@ onMounted(() => {
           <button
             class="btn"
             type="button"
-            :disabled="busy || selectedSimilar.length === 0 || !canMerge"
+            :disabled="busy || selectedSimilar.length === 0"
             @click="mergeSimilar"
           >
             合并选中的 {{ selectedSimilar.length }} 条
           </button>
-          <p v-if="!canMerge" class="faint">当前状态不可合并意见。</p>
         </section>
       </template>
 
@@ -314,12 +395,28 @@ onMounted(() => {
         </section>
       </template>
 
+      <hr class="rule" />
+      <CommentSection
+        :feedback-id="detail.id"
+        mode="admin"
+        @count-change="onCommentCount"
+      />
+
+      <hr class="rule" />
+      <section v-if="detail.studentId != null" class="dossier__student" aria-label="学生账号">
+        <h2 class="dossier__h">学生账号</h2>
+        <InlineNotice v-if="unbanNotice" tone="info">{{ unbanNotice }}</InlineNotice>
+        <InlineNotice v-if="unbanError" tone="error">{{ unbanError }}</InlineNotice>
+        <p class="faint">学生 ID {{ detail.studentId }}（内部标识）</p>
+        <button class="btn" type="button" :disabled="busy" @click="unbanStudent">
+          解除该学生封禁（如已封禁）
+        </button>
+      </section>
+
       <template v-if="showActions">
         <hr class="rule-strong" />
         <section aria-label="处理" class="reply">
-          <h2 class="dossier__h">
-            {{ canReply ? '回复学生' : canArchive ? '已回复' : '处理这条意见' }}
-          </h2>
+          <h2 class="dossier__h">{{ actionTitle }}</h2>
 
           <InlineNotice v-if="aiNotice" tone="warn">{{ aiNotice }}</InlineNotice>
           <InlineNotice v-if="actionError" tone="error">{{ actionError }}</InlineNotice>
@@ -329,26 +426,6 @@ onMounted(() => {
             <button class="btn btn-primary" type="button" :disabled="busy" @click="accept">
               受理（进入处理中）
             </button>
-          </template>
-
-          <template v-if="canReject">
-            <button
-              class="btn btn-danger reply__reject-btn"
-              type="button"
-              :disabled="busy"
-              @click="rejectOpen = !rejectOpen"
-            >
-              下架这条
-            </button>
-            <div v-if="rejectOpen" class="reject">
-              <label class="field">
-                <span class="field-label">下架原因（会记入审计日志）</span>
-                <input v-model="rejectReason" class="input" />
-              </label>
-              <button class="btn btn-danger" type="button" :disabled="busy" @click="reject">
-                确认下架
-              </button>
-            </div>
           </template>
 
           <template v-if="canReply">
@@ -376,18 +453,89 @@ onMounted(() => {
           </template>
 
           <template v-if="canArchive">
-            <p class="lede">这条已经回复过了。如果学生补充信息，会重新回到处理中。</p>
-            <button class="btn" type="button" :disabled="busy" @click="archive">确认解决并关闭</button>
+            <p v-if="detail.status === 'REPLIED'" class="lede">
+              这条已经回复过了。如果学生补充信息，会重新回到处理中。
+            </p>
+            <p v-if="detail.status === 'REPLIED'" class="reply__hint">
+              <button class="btn" type="button" :disabled="busy" @click="archive">
+                确认解决并关闭
+              </button>
+              <button class="btn" type="button" :disabled="busy" @click="reopenHandling">
+                重新处理（回到处理中）
+              </button>
+            </p>
+            <button
+              v-if="detail.status === 'PUBLICITY'"
+              class="btn"
+              type="button"
+              :disabled="busy"
+              @click="archive"
+            >
+              归档（关闭）
+            </button>
+          </template>
+
+          <template v-if="canReopenPending">
+            <button
+              v-if="detail.status === 'PUBLICITY'"
+              class="btn reply__spaced"
+              type="button"
+              :disabled="busy"
+              @click="reopenPending"
+            >
+              恢复待处理
+            </button>
+            <button
+              v-if="detail.status === 'CLOSED'"
+              class="btn btn-primary"
+              type="button"
+              :disabled="busy"
+              @click="reopenPending"
+            >
+              重新打开（回到待处理）
+            </button>
+            <button
+              v-if="detail.status === 'REJECTED'"
+              class="btn btn-primary"
+              type="button"
+              :disabled="busy"
+              @click="reopenPending"
+            >
+              恢复待处理
+            </button>
+          </template>
+
+          <template v-if="canRevoke">
+            <button
+              class="btn btn-danger reply__revoke-btn"
+              type="button"
+              :disabled="busy"
+              @click="revokeOpen = !revokeOpen"
+            >
+              撤销发布
+            </button>
+            <div v-if="revokeOpen" class="revoke">
+              <p class="faint reply__hint">
+                撤销后该意见进入公示期（默认 7 天），公示期内广场只读展示；同一学生累计多次被撤销发布（默认 3 次）将自动封禁其账号并强制下线。
+              </p>
+              <label class="field">
+                <span class="field-label">撤销原因（选填，≤200 字）</span>
+                <textarea
+                  v-model="revokeReason"
+                  class="textarea"
+                  maxlength="200"
+                  placeholder="说明撤销发布的原因（记入审计）"
+                />
+                <span class="counter num">{{ revokeReason.length }} / 200</span>
+              </label>
+              <button class="btn btn-danger" type="button" :disabled="busy" @click="submitRevoke">
+                确认撤销发布
+              </button>
+            </div>
           </template>
         </section>
       </template>
 
-      <p v-else-if="detail.status === 'CLOSED'" class="dossier__done">
-        这条已关闭。如果需要继续沟通，学生可以补充反馈重新开启。
-      </p>
-      <p v-else-if="detail.status === 'REJECTED'" class="dossier__done">
-        这条已下架。内容不合规，学生端不再展示。
-      </p>
       <p v-else-if="detail.status === 'MERGED'" class="dossier__done">
         这条已并入其他意见，统一回复在 #{{ detail.mergedFromId }}。
       </p>
@@ -435,6 +583,17 @@ onMounted(() => {
 .dossier__content p {
   white-space: pre-wrap;
   color: var(--ink);
+}
+
+.publicity {
+  margin: var(--sp-3) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-left: 3px solid var(--plum);
+  background: var(--paper-raised);
+}
+
+.publicity p {
+  margin-bottom: var(--sp-1);
 }
 
 .dossier__images {
@@ -552,8 +711,12 @@ section {
   margin-bottom: var(--sp-2);
 }
 
-.reply__reject-btn {
-  margin-top: var(--sp-2);
+.reply__spaced {
+  margin-left: var(--sp-2);
+}
+
+.reply__revoke-btn {
+  margin-top: var(--sp-3);
 }
 
 .reply__actions {
@@ -562,7 +725,11 @@ section {
   flex-wrap: wrap;
 }
 
-.reject {
+.dossier__student .btn {
+  margin-top: var(--sp-2);
+}
+
+.revoke {
   margin-top: var(--sp-4);
   padding-top: var(--sp-3);
   border-top: 1px dashed var(--rule-strong);

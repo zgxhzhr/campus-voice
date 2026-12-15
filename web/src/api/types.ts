@@ -5,6 +5,7 @@ export type FeedbackStatus =
   | 'HANDLING'
   | 'REPLIED'
   | 'CLOSED'
+  | 'PUBLICITY'
   | 'REJECTED'
   | 'MERGED'
 
@@ -50,6 +51,12 @@ export interface Feedback {
   aiFlagged?: string | null
   createdAt: string
   updatedAt: string
+  urgeCount?: number
+  commentCount?: number
+  publicityStartAt?: string | null
+  publicityUntil?: string | null
+  revokedAt?: string | null
+  revokeReason?: string | null
   /** 仅详情接口返回（FeedbackDetailVO） */
   images?: FeedbackImage[]
 }
@@ -91,6 +98,64 @@ export interface SendCodeResult {
   sent: boolean
   cooldownSeconds?: number
   devCode?: string
+}
+
+/** POST /student/auth/sms/send-code */
+export type SmsSendResult = SendCodeResult
+
+/** GET /student/auth/identity、POST /student/auth/identity/bind */
+export interface IdentityBinding {
+  bound: boolean
+  studentNoBound?: boolean
+  nameBound?: boolean
+  phoneBound?: boolean
+  /** 脱敏展示码，形如 CV-AB12CD；不返回任何明文 PII */
+  displayCode?: string | null
+  boundAt?: string | null
+}
+
+export interface BindIdentityPayload {
+  studentNo: string
+  name: string
+  phone: string
+  code: string
+}
+
+/** GET /student/feedback/square */
+export interface SquareQuery {
+  page?: number
+  size?: number
+  tagId?: number | null
+  status?: string
+  sort?: 'hot' | 'latest'
+}
+
+/** 广场列表项：Feedback 全部字段 + 互动状态 */
+export interface FeedbackSquareItem extends Feedback {
+  /** 当前学生是否已代催过 */
+  urgedByMe: boolean
+  /** 是否为当前学生自己的意见（true 时禁用代催按钮） */
+  mine: boolean
+}
+
+/** POST /student/feedback/{id}/urge */
+export interface UrgeResult {
+  feedbackId: number
+  urgeCount: number
+  urged: boolean
+}
+
+/** 评论（不暴露评论人 ID） */
+export interface FeedbackComment {
+  id: number
+  feedbackId: number
+  authorRole: 'STUDENT' | 'ADMIN'
+  /** 展示名：'管理员' 或 '匿名同学#xxxx' */
+  authorLabel: string
+  content: string
+  /** 当前登录人是否可删除该评论（学生仅本人评论为 true；管理员可删任意评论） */
+  mine: boolean
+  createdAt: string
 }
 
 export interface CreateFeedbackPayload {

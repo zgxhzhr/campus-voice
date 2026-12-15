@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { ApiError } from '@/api/client'
 import StudentLayout from '@/layouts/StudentLayout.vue'
 
 const router = createRouter({
@@ -15,16 +16,34 @@ const router = createRouter({
           component: () => import('@/views/student/SubmitView.vue'),
         },
         {
+          path: 'square',
+          name: 'student-square',
+          component: () => import('@/views/student/SquareView.vue'),
+          meta: { requiresStudent: true },
+        },
+        {
+          path: 'square/:id',
+          name: 'student-square-detail',
+          component: () => import('@/views/student/DetailView.vue'),
+          meta: { requiresStudent: true, fromSquare: true },
+        },
+        {
+          path: 'bind',
+          name: 'student-bind',
+          component: () => import('@/views/student/BindIdentityView.vue'),
+          meta: { requiresStudent: true },
+        },
+        {
           path: 'mine',
           name: 'student-mine',
           component: () => import('@/views/student/MyListView.vue'),
-          meta: { requiresStudent: true },
+          meta: { requiresStudent: true, requiresBound: true },
         },
         {
           path: 'mine/:id',
           name: 'student-detail',
           component: () => import('@/views/student/DetailView.vue'),
-          meta: { requiresStudent: true },
+          meta: { requiresStudent: true, requiresBound: true },
         },
       ],
     },
@@ -53,7 +72,7 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
   if (to.meta.requiresAdmin && !auth.adminReady) {
@@ -64,6 +83,24 @@ router.beforeEach((to) => {
   }
   if (to.meta.requiresStudent && !auth.studentReady) {
     return { name: 'student-submit', query: { needAuth: '1' } }
+  }
+  if (to.meta.requiresStudent) {
+    try {
+      await auth.loadIdentity()
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 403 && e.message.includes('封禁')) {
+        auth.logoutStudent()
+        return { name: 'student-submit', query: { banned: '1' } }
+      }
+      if (e instanceof ApiError && e.code === 401) {
+        auth.logoutStudent()
+        return { name: 'student-submit', query: { needAuth: '1' } }
+      }
+      // 网络等临时错误不强制跳转，由目标页面自行展示错误
+    }
+    if (to.meta.requiresBound && auth.identity && !auth.identityBound) {
+      return { name: 'student-bind', query: { redirect: to.fullPath } }
+    }
   }
   return true
 })

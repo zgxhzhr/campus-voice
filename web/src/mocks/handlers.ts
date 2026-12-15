@@ -1,6 +1,25 @@
 import { HttpResponse, delay, http as mswHttp } from 'msw'
-import type { Emotion, FeedbackImage, FeedbackStatus } from '@/api/types'
-import { ADMIN_CREDENTIALS, DRAFTS, TAG_SEED, feedbackStore, replyStore } from './seed'
+import type {
+  Emotion,
+  FeedbackComment,
+  FeedbackImage,
+  FeedbackSquareItem,
+  FeedbackStatus,
+} from '@/api/types'
+import {
+  ADMIN_CREDENTIALS,
+  DRAFTS,
+  MOCK_CONFLICT_PHONE,
+  MOCK_CONFLICT_STUDENT_NO,
+  MOCK_STUDENT_ID,
+  TAG_SEED,
+  commentStore,
+  feedbackStore,
+  mockIdentity,
+  replyStore,
+  urgedFeedbackIds,
+  type MockComment,
+} from './seed'
 
 /** 模拟后端契约：HTTP 状态码与 body.code 一致 */
 function ok<T>(data: T) {
@@ -20,21 +39,89 @@ function find(id: string | readonly string[] | undefined) {
   return feedbackStore.find((f) => String(f.id) === String(id))
 }
 
+function b64(value: object): string {
+  return btoa(JSON.stringify(value))
+}
+
 function tokens(realm: 'student' | 'admin') {
+  const id = realm === 'student' ? MOCK_STUDENT_ID : 1
   return {
-    token: `${realm}-${Date.now()}`,
+    token: `${realm}-${b64({ alg: 'none', typ: 'JWT' })}.${b64({ sub: String(id), type: realm.toUpperCase() })}.mock`,
     refreshToken: `${realm}-refresh-${Date.now()}`,
     type: realm.toUpperCase(),
   }
 }
 
+function pageResult<T>(rows: T[], url: URL) {
+  const page = Math.max(1, Number(url.searchParams.get('page') || 1))
+  const size = Math.max(1, Math.min(100, Number(url.searchParams.get('size') || 10)))
+  const start = (page - 1) * size
+  return {
+    records: rows.slice(start, start + size),
+    total: rows.length,
+    page,
+    size,
+    pages: Math.ceil(rows.length / size),
+  }
+}
+
+const INTERACTABLE: FeedbackStatus[] = ['PENDING', 'HANDLING', 'REPLIED']
+const SQUARE_STATUSES: FeedbackStatus[] = ['PENDING', 'HANDLING', 'REPLIED', 'CLOSED', 'PUBLICITY']
+
 const ALLOWED_TRANSITIONS: Record<FeedbackStatus, FeedbackStatus[]> = {
-  PENDING: ['HANDLING', 'REJECTED'],
-  HANDLING: ['REPLIED', 'PENDING'],
-  REPLIED: ['CLOSED', 'HANDLING'],
-  CLOSED: ['PENDING'],
+  PENDING: ['HANDLING', 'PUBLICITY'],
+  HANDLING: ['REPLIED', 'PENDING', 'PUBLICITY'],
+  REPLIED: ['CLOSED', 'HANDLING', 'PUBLICITY'],
+  CLOSED: ['PENDING', 'PUBLICITY'],
+  PUBLICITY: ['CLOSED', 'PENDING'],
   REJECTED: ['PENDING'],
   MERGED: [],
+}
+
+function isPublicityExpired(item: { status: FeedbackStatus; publicityUntil?: string | null }) {
+  return (
+    item.status === 'PUBLICITY' &&
+    Boolean(item.publicityUntil) &&
+    new Date(item.publicityUntil as string).getTime() <= Date.now()
+  )
+}
+
+function isSquareVisible(item: {
+  status: FeedbackStatus
+  publicityUntil?: string | null
+}): boolean {
+  if (!SQUARE_STATUSES.includes(item.status)) return false
+  return !isPublicityExpired(item)
+}
+
+function bindRequired(action: string) {
+  return bizFail(403, `请先完成学号/姓名/手机身份绑定（手机号需短信验证）后再${action}`)
+}
+
+function toCommentVO(c: MockComment, viewer: 'student' | 'admin'): FeedbackComment {
+  const mine =
+    viewer === 'student'
+      ? c.authorRole === 'STUDENT' && c.authorId === MOCK_STUDENT_ID
+      : c.authorRole === 'ADMIN' && c.authorId === 1
+  return {
+    id: c.id,
+    feedbackId: c.feedbackId,
+    authorRole: c.authorRole,
+    authorLabel: c.authorLabel,
+    content: c.content,
+    mine,
+    createdAt: c.createdAt,
+  }
+}
+
+function commentsFor(
+  feedbackId: string | readonly string[] | undefined,
+  viewer: 'student' | 'admin',
+) {
+  return commentStore
+    .filter((c) => String(c.feedbackId) === String(feedbackId))
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+    .map((c) => toCommentVO(c, viewer))
 }
 
 export const handlers = [
@@ -66,16 +153,80 @@ export const handlers = [
     return ok(tokens('student'))
   }),
 
+  // ---------- 学生身份绑定 ----------
+  mswHttp.get('/api/v1/student/auth/identity', async ({ request }) => {
+    await delay(250)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const bound = mockIdentity.bound
+    return ok({
+      bound,
+      studentNoBound: bound,
+      nameBound: bound,
+      phoneBound: bound,
+      displayCode: bound ? mockIdentity.displayCode : null,
+      boundAt: bound ? mockIdentity.boundAt : null,
+    })
+  }),
+
+  mswHttp.post('/api/v1/student/auth/sms/send-code', async ({ request }) => {
+    await delay(400)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (mockIdentity.bound) return bizFail(400, '已完成身份绑定，无需重复验证')
+    const body = (await request.json()) as { phone?: string }
+    const phone = (body.phone || '').replace(/[\s\-()]/g, '').replace(/^(\+86|86)/, '')
+    if (!/^1[3-9]\d{9}$/.test(phone)) return bizFail(400, '手机号格式不正确')
+    return ok({ sent: true, cooldownSeconds: 60, devCode: '123456' })
+  }),
+
+  mswHttp.post('/api/v1/student/auth/identity/bind', async ({ request }) => {
+    await delay(500)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (mockIdentity.bound) return bizFail(400, '已完成身份绑定，不可重复绑定')
+    const body = (await request.json()) as {
+      studentNo?: string
+      name?: string
+      phone?: string
+      code?: string
+    }
+    const studentNo = (body.studentNo || '').trim().toUpperCase()
+    const phone = (body.phone || '').replace(/[\s\-()]/g, '').replace(/^(\+86|86)/, '')
+    if (!/^[0-9A-Za-z_-]{4,32}$/.test(studentNo)) return bizFail(400, '学号格式不正确')
+    if (!/^[\u4e00-\u9fa5a-zA-Z·•]{2,30}$/.test((body.name || '').trim())) {
+      return bizFail(400, '姓名格式不正确')
+    }
+    if (!/^1[3-9]\d{9}$/.test(phone)) return bizFail(400, '手机号格式不正确')
+    if (!/^\d{6}$/.test(body.code || '')) return bizFail(400, '验证码必须是 6 位数字')
+    if (body.code !== '123456') return bizFail(400, '验证码错误或已过期')
+    if (studentNo === MOCK_CONFLICT_STUDENT_NO) return bizFail(409, '该学号已绑定其他账号')
+    if (phone === MOCK_CONFLICT_PHONE) return bizFail(409, '该手机号已绑定其他账号')
+    mockIdentity.bound = true
+    mockIdentity.boundAt = new Date().toISOString()
+    mockIdentity.displayCode = 'CV-AB12CD'
+    return ok({
+      bound: true,
+      studentNoBound: true,
+      nameBound: true,
+      phoneBound: true,
+      displayCode: mockIdentity.displayCode,
+      boundAt: mockIdentity.boundAt,
+    })
+  }),
+
   // ---------- 学生端意见 ----------
   mswHttp.post('/api/v1/student/feedback', async ({ request }) => {
     await delay(600)
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (!mockIdentity.bound) return bindRequired('提交')
     const body = (await request.json()) as { title: string; content: string; tagId?: number }
+    const duplicate = feedbackStore.some(
+      (f) => f.title === body.title && f.content === body.content && f.studentId === MOCK_STUDENT_ID,
+    )
+    if (duplicate) return bizFail(400, '相同内容已提交，请勿重复提交')
     const id = Math.max(...feedbackStore.map((f) => f.id)) + 1
     const now = new Date().toISOString()
     const item = {
       id,
-      studentId: 1,
+      studentId: MOCK_STUDENT_ID,
       title: body.title,
       content: body.content,
       tagId: body.tagId ?? null,
@@ -83,6 +234,8 @@ export const handlers = [
       emotionScore: 0.5,
       status: 'PENDING' as const,
       aiConfidence: 0.71,
+      urgeCount: 0,
+      commentCount: 0,
       createdAt: now,
       updatedAt: now,
       images: [],
@@ -94,48 +247,149 @@ export const handlers = [
   mswHttp.get('/api/v1/student/feedback/mine', async ({ request }) => {
     await delay(350)
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const rows = feedbackStore.filter((f) => f.studentId === MOCK_STUDENT_ID)
+    return ok(pageResult(rows, new URL(request.url)))
+  }),
+
+  mswHttp.get('/api/v1/student/feedback/square', async ({ request }) => {
+    await delay(350)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const url = new URL(request.url)
-    const page = Number(url.searchParams.get('page') || 1)
-    const size = Number(url.searchParams.get('size') || 10)
-    const start = (page - 1) * size
-    return ok({
-      records: feedbackStore.slice(start, start + size),
-      total: feedbackStore.length,
-      page,
-      size,
-      pages: Math.ceil(feedbackStore.length / size),
-    })
+    const tagId = url.searchParams.get('tagId') || ''
+    const statusParam = (url.searchParams.get('status') || '').toUpperCase()
+    const sort = (url.searchParams.get('sort') || 'hot').toLowerCase()
+    if (!['hot', 'latest'].includes(sort)) return bizFail(400, '排序方式仅支持 hot 或 latest')
+    if (statusParam && !SQUARE_STATUSES.includes(statusParam as FeedbackStatus)) {
+      return bizFail(400, '无效的意见状态筛选')
+    }
+    let rows = feedbackStore.filter((f) => isSquareVisible(f))
+    if (tagId) rows = rows.filter((f) => String(f.tagId) === tagId)
+    if (statusParam) rows = rows.filter((f) => f.status === statusParam)
+    if (sort === 'latest') {
+      rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    } else {
+      rows.sort(
+        (a, b) =>
+          (b.urgeCount ?? 0) - (a.urgeCount ?? 0) ||
+          (b.commentCount ?? 0) - (a.commentCount ?? 0) ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      )
+    }
+    const items: FeedbackSquareItem[] = rows.map((f) => ({
+      ...f,
+      urgedByMe: urgedFeedbackIds.has(f.id),
+      mine: f.studentId === MOCK_STUDENT_ID,
+    }))
+    return ok(pageResult(items, url))
   }),
 
   mswHttp.get('/api/v1/student/feedback/:id', async ({ request, params }) => {
     await delay(300)
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
-    return item ? ok(item) : bizFail(404, '意见不存在')
+    if (!item) return bizFail(404, '意见不存在')
+    if (item.studentId !== MOCK_STUDENT_ID && !isSquareVisible(item)) {
+      return bizFail(403, '无权查看他人意见')
+    }
+    return ok(item)
   }),
 
   mswHttp.get('/api/v1/student/feedback/:id/replies', async ({ request, params }) => {
     await delay(250)
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const item = find(params.id)
+    if (!item) return bizFail(404, '意见不存在')
+    if (item.studentId !== MOCK_STUDENT_ID && !isSquareVisible(item)) {
+      return bizFail(403, '无权查看他人意见')
+    }
     return ok(replyStore.filter((r) => String(r.feedbackId) === String(params.id)))
   }),
 
   mswHttp.post('/api/v1/student/feedback/:id/reply', async ({ request, params }) => {
     await delay(400)
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (!mockIdentity.bound) return bindRequired('补充信息')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
+    if (item.studentId !== MOCK_STUDENT_ID) return bizFail(403, '无权补充他人意见')
     if (item.status !== 'REPLIED') return bizFail(400, '仅已回复的意见可补充信息')
     const body = (await request.json()) as { content: string }
+    if (!body.content?.trim() || body.content.length > 1000) return bizFail(400, '回复内容不能为空且不超过 1000 字')
     replyStore.push({
       id: Date.now(),
       feedbackId: item.id,
       senderRole: 'STUDENT',
       replyContent: body.content,
-      replyType: 'SUPPLEMENT',
+      replyType: 'MANUAL',
       createdAt: new Date().toISOString(),
     })
     item.status = 'HANDLING'
+    item.updatedAt = new Date().toISOString()
+    return ok(null)
+  }),
+
+  mswHttp.post('/api/v1/student/feedback/:id/urge', async ({ request, params }) => {
+    await delay(350)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (!mockIdentity.bound) return bindRequired('代催')
+    const item = find(params.id)
+    if (!item) return bizFail(404, '意见不存在')
+    if (item.studentId === MOCK_STUDENT_ID) return bizFail(400, '不能代催自己的意见')
+    if (!INTERACTABLE.includes(item.status)) return bizFail(400, '当前状态不支持该操作')
+    if (urgedFeedbackIds.has(item.id)) return bizFail(400, '您已代催过该意见')
+    urgedFeedbackIds.add(item.id)
+    item.urgeCount = (item.urgeCount ?? 0) + 1
+    return ok({ feedbackId: item.id, urgeCount: item.urgeCount, urged: true })
+  }),
+
+  mswHttp.get('/api/v1/student/feedback/:id/comments', async ({ request, params }) => {
+    await delay(250)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const item = find(params.id)
+    if (!item) return bizFail(404, '意见不存在')
+    if (!isSquareVisible(item)) return bizFail(404, '意见不存在或未公开展示')
+    return ok(pageResult(commentsFor(params.id, 'student'), new URL(request.url)))
+  }),
+
+  mswHttp.post('/api/v1/student/feedback/:id/comments', async ({ request, params }) => {
+    await delay(400)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (!mockIdentity.bound) return bindRequired('评论')
+    const item = find(params.id)
+    if (!item) return bizFail(404, '意见不存在')
+    if (!INTERACTABLE.includes(item.status)) return bizFail(400, '当前状态不支持该操作')
+    const body = (await request.json()) as { content?: string }
+    const content = (body.content || '').trim()
+    if (!content) return bizFail(400, '评论内容必填')
+    if (content.length > 500) return bizFail(400, '评论内容不超过 500 字')
+    const row: MockComment = {
+      id: Date.now(),
+      feedbackId: item.id,
+      authorRole: 'STUDENT',
+      authorId: MOCK_STUDENT_ID,
+      authorLabel: '匿名同学#0001',
+      content,
+      createdAt: new Date().toISOString(),
+    }
+    commentStore.push(row)
+    item.commentCount = (item.commentCount ?? 0) + 1
+    return ok(toCommentVO(row, 'student'))
+  }),
+
+  mswHttp.delete('/api/v1/student/feedback/:id/comments/:commentId', async ({ request, params }) => {
+    await delay(300)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const item = find(params.id)
+    const idx = commentStore.findIndex(
+      (c) => String(c.id) === String(params.commentId) && String(c.feedbackId) === String(params.id),
+    )
+    if (!item || idx < 0) return bizFail(404, '评论不存在')
+    const c = commentStore[idx]
+    if (c.authorRole !== 'STUDENT' || c.authorId !== MOCK_STUDENT_ID) {
+      return bizFail(403, '无权删除他人评论')
+    }
+    commentStore.splice(idx, 1)
+    item.commentCount = Math.max(0, (item.commentCount ?? 0) - 1)
     return ok(null)
   }),
 
@@ -144,6 +398,8 @@ export const handlers = [
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
+    if (item.studentId !== MOCK_STUDENT_ID) return bizFail(403, '无权为他人的意见上传图片')
+    if ((item.images?.length ?? 0) >= 5) return bizFail(400, '每条意见最多上传 5 张图片')
     const image: FeedbackImage = {
       id: Date.now(),
       fileName: 'screenshot.png',
@@ -189,8 +445,6 @@ export const handlers = [
     await delay(400)
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const url = new URL(request.url)
-    const page = Number(url.searchParams.get('page') || 1)
-    const size = Number(url.searchParams.get('size') || 10)
     const tagId = url.searchParams.get('tagId') || ''
     const status = url.searchParams.get('status') || ''
     const emotion = url.searchParams.get('emotion') || ''
@@ -199,16 +453,13 @@ export const handlers = [
     if (tagId) rows = rows.filter((f) => String(f.tagId) === tagId)
     if (status) rows = rows.filter((f) => f.status === status)
     if (emotion) rows = rows.filter((f) => f.emotion === emotion)
-    rows.sort((a, b) => String(a.emotion).localeCompare(String(b.emotion)))
-
-    const start = (page - 1) * size
-    return ok({
-      records: rows.slice(start, start + size),
-      total: rows.length,
-      page,
-      size,
-      pages: Math.ceil(rows.length / size),
-    })
+    rows.sort(
+      (a, b) =>
+        (b.urgeCount ?? 0) - (a.urgeCount ?? 0) ||
+        String(a.emotion).localeCompare(String(b.emotion)) ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    )
+    return ok(pageResult(rows, url))
   }),
 
   mswHttp.get('/api/v1/admin/feedback/:id', async ({ request, params }) => {
@@ -230,8 +481,13 @@ export const handlers = [
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
     const similar = feedbackStore
-      .filter((f) => f.id !== item.id && f.tagId === item.tagId)
-      .slice(0, 2)
+      .filter(
+        (f) =>
+          f.id !== item.id &&
+          f.tagId === item.tagId &&
+          ['PENDING', 'HANDLING'].includes(f.status),
+      )
+      .slice(0, 3)
       .map((f) => ({ feedbackId: f.id, title: f.title, similarity: 0.62 }))
     return ok(similar)
   }),
@@ -261,11 +517,18 @@ export const handlers = [
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
-    const body = (await request.json()) as { targetStatus: FeedbackStatus }
+    const body = (await request.json()) as { targetStatus: FeedbackStatus; reason?: string }
     if (!ALLOWED_TRANSITIONS[item.status]?.includes(body.targetStatus)) {
       return bizFail(400, `非法状态流转: ${item.status} -> ${body.targetStatus}`)
     }
     item.status = body.targetStatus
+    if (body.targetStatus === 'PUBLICITY') {
+      const now = Date.now()
+      item.publicityStartAt = new Date(now).toISOString()
+      item.publicityUntil = new Date(now + 7 * 24 * 3600_000).toISOString()
+      item.revokedAt = new Date(now).toISOString()
+      item.revokeReason = body.reason?.trim() || null
+    }
     item.updatedAt = new Date().toISOString()
     return ok(null)
   }),
@@ -328,14 +591,77 @@ export const handlers = [
     return ok(null)
   }),
 
-  mswHttp.post('/api/v1/admin/feedback/:id/reject', async ({ request, params }) => {
+  mswHttp.post('/api/v1/admin/feedback/:id/revoke', async ({ request, params }) => {
     await delay(400)
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
-    if (item.status !== 'PENDING') return bizFail(400, `非法状态流转: ${item.status} -> REJECTED`)
-    item.status = 'REJECTED'
-    item.updatedAt = new Date().toISOString()
+    if (item.status === 'PUBLICITY') return bizFail(400, '该意见已处于公示期')
+    if (!['PENDING', 'HANDLING', 'REPLIED', 'CLOSED'].includes(item.status)) {
+      return bizFail(400, `非法状态流转: ${item.status} -> PUBLICITY`)
+    }
+    const body = (await request.json()) as { reason?: string }
+    if ((body.reason || '').trim().length > 200) return bizFail(400, '撤销原因不超过 200 字')
+    const now = Date.now()
+    item.status = 'PUBLICITY'
+    item.publicityStartAt = new Date(now).toISOString()
+    item.publicityUntil = new Date(now + 7 * 24 * 3600_000).toISOString()
+    item.revokedAt = new Date(now).toISOString()
+    item.revokeReason = body.reason?.trim() || null
+    item.updatedAt = new Date(now).toISOString()
+    return ok(null)
+  }),
+
+  // ---------- 管理端评论 ----------
+  mswHttp.get('/api/v1/admin/feedback/:id/comments', async ({ request, params }) => {
+    await delay(250)
+    if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    if (!find(params.id)) return bizFail(404, '意见不存在')
+    return ok(pageResult(commentsFor(params.id, 'admin'), new URL(request.url)))
+  }),
+
+  mswHttp.post('/api/v1/admin/feedback/:id/comments', async ({ request, params }) => {
+    await delay(400)
+    if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const item = find(params.id)
+    if (!item) return bizFail(404, '意见不存在')
+    const body = (await request.json()) as { content?: string }
+    const content = (body.content || '').trim()
+    if (!content) return bizFail(400, '评论内容必填')
+    if (content.length > 500) return bizFail(400, '评论内容不超过 500 字')
+    const row: MockComment = {
+      id: Date.now(),
+      feedbackId: item.id,
+      authorRole: 'ADMIN',
+      authorId: 1,
+      authorLabel: '管理员',
+      content,
+      createdAt: new Date().toISOString(),
+    }
+    commentStore.push(row)
+    item.commentCount = (item.commentCount ?? 0) + 1
+    return ok(toCommentVO(row, 'admin'))
+  }),
+
+  mswHttp.delete('/api/v1/admin/feedback/:id/comments/:commentId', async ({ request, params }) => {
+    await delay(300)
+    if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const item = find(params.id)
+    const idx = commentStore.findIndex(
+      (c) => String(c.id) === String(params.commentId) && String(c.feedbackId) === String(params.id),
+    )
+    if (!item || idx < 0) return bizFail(404, '评论不存在')
+    commentStore.splice(idx, 1)
+    item.commentCount = Math.max(0, (item.commentCount ?? 0) - 1)
+    return ok(null)
+  }),
+
+  // ---------- 管理端学生治理 ----------
+  mswHttp.put('/api/v1/admin/students/:id/unban', async ({ request, params }) => {
+    await delay(300)
+    if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const sid = Number(params.id)
+    if (![1, 2, 3].includes(sid)) return bizFail(404, '学生账号不存在')
     return ok(null)
   }),
 
@@ -352,6 +678,7 @@ export const handlers = [
       HANDLING: 0,
       REPLIED: 0,
       CLOSED: 0,
+      PUBLICITY: 0,
       REJECTED: 0,
       MERGED: 0,
     }

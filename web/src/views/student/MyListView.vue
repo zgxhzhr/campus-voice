@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { studentApi } from '@/api'
 import type { Feedback } from '@/api/types'
 import { fromNow, tagName } from '@/api/labels'
 import StampBadge from '@/components/StampBadge.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import InlineNotice from '@/components/InlineNotice.vue'
+import { errorMessage, handleStudentForbidden } from '@/utils/errors'
 
 const route = useRoute()
+const router = useRouter()
 const rows = ref<Feedback[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -28,7 +30,8 @@ async function load() {
     page.value = 1
     total.value = res.total
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载失败'
+    if (handleStudentForbidden(e, router)) return
+    error.value = errorMessage(e, '加载失败')
   } finally {
     loading.value = false
   }
@@ -44,7 +47,8 @@ async function loadMore() {
     page.value += 1
     total.value = res.total
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '加载更多失败'
+    if (handleStudentForbidden(e, router)) return
+    error.value = errorMessage(e, '加载更多失败')
   } finally {
     loadingMore.value = false
   }

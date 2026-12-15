@@ -37,12 +37,26 @@ export function clearTokens(realm: Realm): void {
 
 export class ApiError extends Error {
   code: number
+  retryAfter?: number
 
-  constructor(message: string, code: number) {
+  constructor(message: string, code: number, retryAfter?: number) {
     super(message)
     this.name = 'ApiError'
     this.code = code
+    this.retryAfter = retryAfter
   }
+}
+
+/** 解析 429 响应头 Retry-After（秒）；跨域直连时后端已通过 CORS exposedHeaders 暴露 */
+function parseRetryAfter(headers: unknown): number | undefined {
+  if (!headers || typeof headers !== 'object') return undefined
+  const h = headers as Record<string, unknown> & { get?: (name: string) => unknown }
+  let raw: unknown = typeof h.get === 'function' ? h.get('retry-after') : undefined
+  if (raw == null) raw = h['retry-after'] ?? h['Retry-After']
+  if (raw == null) return undefined
+  const value = Array.isArray(raw) ? raw[0] : raw
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : undefined
 }
 
 function notifyExpired() {
@@ -106,12 +120,13 @@ async function request<T>(
     res = await client.request<ApiResult<T>>(config)
   } catch (error) {
     const e = error as {
-      response?: { status?: number; data?: { message?: string } }
+      response?: { status?: number; data?: { message?: string }; headers?: unknown }
       message?: string
     }
     if (!e?.response) throw new ApiError('没能连上服务器，检查网络后重试。', -1)
     const status = e.response.status ?? 0
     const serverMessage = e.response.data?.message
+    const retryAfter = parseRetryAfter(e.response.headers)
 
     if (status === 401 && !authRequest) {
       if (!retried && getRefreshToken(realm)) {
@@ -132,9 +147,9 @@ async function request<T>(
       }
       clearTokens(realm)
       notifyExpired()
-      throw new ApiError(serverMessage || '登录已过期，请重新登录', 401)
+      throw new ApiError(serverMessage || '登录已过期，请重新登录', 401, retryAfter)
     }
-    throw new ApiError(serverMessage || `请求失败（HTTP ${status}）`, status)
+    throw new ApiError(serverMessage || `请求失败（HTTP ${status}）`, status, retryAfter)
   }
 
   const body = res.data
@@ -182,6 +197,8 @@ function createApi(realm: Realm) {
       request<T>(client, { method: 'PUT', url, data }, realm),
     postForm: <T>(url: string, form: FormData) =>
       request<T>(client, { method: 'POST', url, data: form }, realm),
+    del: <T>(url: string) =>
+      request<T>(client, { method: 'DELETE', url }, realm),
   }
 }
 

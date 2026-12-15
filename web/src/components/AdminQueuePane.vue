@@ -137,11 +137,14 @@ onUnmounted(() => window.removeEventListener('cv:feedback-changed', onExternalCh
         @click="open(item)"
       >
         <span class="qrow__title">{{ item.title }}</span>
-        <span class="qrow__meta">
-          <StampBadge :status="item.status" size="sm" />
-          <span>{{ tagName(item.tagId) }}</span>
-          <span>{{ fromNow(item.createdAt) }}</span>
-        </span>
+          <span class="qrow__meta">
+            <StampBadge :status="item.status" size="sm" />
+            <span>{{ tagName(item.tagId) }}</span>
+            <span>{{ fromNow(item.createdAt) }}</span>
+          </span>
+          <span v-if="(item.urgeCount ?? 0) > 0 || (item.commentCount ?? 0) > 0" class="qrow__hot num">
+            代催 {{ item.urgeCount ?? 0 }} · 评论 {{ item.commentCount ?? 0 }}
+          </span>
       </button>
     </div>
 
@@ -254,6 +257,11 @@ onUnmounted(() => window.removeEventListener('cv:feedback-changed', onExternalCh
   gap: var(--sp-2);
   font-size: var(--fs-xs);
   color: var(--ink-faint);
+}
+
+.qrow__hot {
+  font-size: var(--fs-xs);
+  color: var(--seal);
 }
 
 .queue__pager {

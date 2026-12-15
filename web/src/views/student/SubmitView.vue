@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { studentApi } from '@/api'
+import { ApiError } from '@/api/client'
 import { loadTags, tagOptions } from '@/api/labels'
 import { useAuthStore } from '@/stores/auth'
+import { errorMessage, handleStudentForbidden } from '@/utils/errors'
 import InlineNotice from '@/components/InlineNotice.vue'
 
 const auth = useAuthStore()
 const router = useRouter()
+const route = useRoute()
 
 const title = ref('')
 const content = ref('')
@@ -30,6 +33,12 @@ let timer: number | undefined
 const titleLeft = computed(() => 100 - title.value.length)
 const formReady = computed(() => title.value.trim().length > 0 && content.value.trim().length > 0)
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024
+const MAX_IMAGES = 5
+const MAX_TOTAL_SIZE = 25 * 1024 * 1024
+const banned = computed(() => route.query.banned === '1')
+const showBindPrompt = computed(
+  () => auth.studentReady && Boolean(auth.identity) && !auth.identityBound,
+)
 
 function startCooldown(seconds: number) {
   cooldown.value = seconds
@@ -41,7 +50,12 @@ function startCooldown(seconds: number) {
 }
 
 onUnmounted(() => window.clearInterval(timer))
-onMounted(() => void loadTags())
+onMounted(() => {
+  void loadTags()
+  if (auth.studentReady && !auth.identity) {
+    void auth.loadIdentity().catch(() => {})
+  }
+})
 
 async function sendCode() {
   error.value = ''
@@ -56,7 +70,10 @@ async function sendCode() {
     devCode.value = res.devCode || ''
     startCooldown(res.cooldownSeconds ?? 60)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '验证码发送失败'
+    if (e instanceof ApiError && e.code === 429) {
+      startCooldown(e.retryAfter ?? 60)
+    }
+    error.value = errorMessage(e, '验证码发送失败')
   } finally {
     sending.value = false
   }
@@ -72,10 +89,15 @@ async function verify() {
   try {
     const res = await studentApi.verifyCode(email.value, code.value)
     auth.loginStudent(res.token, res.refreshToken, email.value)
+    try {
+      await auth.loadIdentity()
+    } catch {
+      // 绑定状态查询失败不阻断登录后的页面，后续操作仍由后端校验
+    }
     code.value = ''
     codeSent.value = false
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '验证失败'
+    error.value = errorMessage(e, '验证失败')
   } finally {
     verifying.value = false
   }
@@ -100,13 +122,20 @@ function onFilesPicked(event: Event) {
   uploadNotice.value = ''
   const accepted: File[] = []
   const rejected: string[] = []
+  const remainingSlots = Math.max(0, MAX_IMAGES - files.value.length)
+  let existingBytes = files.value.reduce((sum, f) => sum + f.size, 0)
   for (const file of picked) {
     if (!file.type.startsWith('image/')) {
       rejected.push(`${file.name}（不是图片）`)
     } else if (file.size > MAX_IMAGE_SIZE) {
       rejected.push(`${file.name}（超过 5MB）`)
+    } else if (accepted.length >= remainingSlots) {
+      rejected.push(`${file.name}（超过 ${MAX_IMAGES} 张上限）`)
+    } else if (existingBytes + file.size > MAX_TOTAL_SIZE) {
+      rejected.push(`${file.name}（累计超过 25MB）`)
     } else {
       accepted.push(file)
+      existingBytes += file.size
     }
   }
   files.value = [...files.value, ...accepted]
@@ -150,7 +179,8 @@ async function submit() {
       query: failed > 0 ? { upload: 'partial' } : {},
     })
   } catch (e) {
-    error.value = e instanceof Error ? e.message : '提交失败，内容已保留'
+    if (handleStudentForbidden(e, router)) return
+    error.value = errorMessage(e, '提交失败，内容已保留')
   } finally {
     pending.value = false
   }
@@ -161,6 +191,14 @@ async function submit() {
   <div class="enter">
     <h1 class="display">意见箱</h1>
     <p class="lede submit__lede">30 秒说清楚，留下邮箱就能收到回音。不会记录你的姓名和学号。</p>
+
+    <InlineNotice v-if="banned" tone="error" class="submit__notice">
+      账号已被封禁，请联系管理员。
+    </InlineNotice>
+    <InlineNotice v-else-if="showBindPrompt" tone="warn" class="submit__notice">
+      提交前需完成身份绑定（学号/姓名/手机）。
+      <RouterLink :to="{ name: 'student-bind', query: { redirect: '/' } }">去绑定</RouterLink>
+    </InlineNotice>
 
     <form class="submit__form" @submit.prevent="submit">
       <label class="field">
@@ -200,7 +238,14 @@ async function submit() {
 
       <div class="field">
         <span class="field-label">截图（可选）</span>
-        <button class="btn" type="button" :disabled="pending" @click="pickFiles">添加图片</button>
+        <button
+          class="btn"
+          type="button"
+          :disabled="pending || files.length >= MAX_IMAGES"
+          @click="pickFiles"
+        >
+          添加图片
+        </button>
         <input
           ref="fileInput"
           class="file-input"
@@ -221,7 +266,7 @@ async function submit() {
         </div>
         <p v-if="uploadNotice" class="faint submit__hint">{{ uploadNotice }}</p>
         <p class="faint submit__hint">
-          单张不超过 5MB。文字提交成功后逐张上传；图片上传失败不影响文字意见，可在详情页补传。
+          单张不超过 5MB，最多 5 张、累计不超过 25MB。文字提交成功后逐张上传；图片上传失败不影响文字意见，可在详情页补传。
         </p>
       </div>
 
@@ -263,6 +308,10 @@ async function submit() {
 <style scoped>
 .submit__lede {
   margin-top: var(--sp-2);
+}
+
+.submit__notice {
+  margin-top: var(--sp-3);
 }
 
 .submit__form {
