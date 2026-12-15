@@ -5,9 +5,10 @@ import { adminApi } from '@/api'
 import type { Emotion, Feedback, FeedbackReply, SimilarItem } from '@/api/types'
 import {
   EMOTION_OPTIONS,
-  TAG_OPTIONS,
   emotionName,
   formatTime,
+  loadTags,
+  tagOptions,
   tagName,
 } from '@/api/labels'
 import StampBadge from '@/components/StampBadge.vue'
@@ -28,14 +29,19 @@ const busy = ref(false)
 const replyText = ref('')
 const rejectReason = ref('')
 const rejectOpen = ref(false)
+const selectedSimilar = ref<number[]>([])
 
 const id = computed(() => String(route.params.id || ''))
 const status = computed(() => detail.value?.status)
 
 const canAccept = computed(() => status.value === 'PENDING')
-const canReply = computed(() => status.value === 'PENDING' || status.value === 'HANDLING')
-const canReject = computed(() => status.value === 'PENDING' || status.value === 'HANDLING')
+const canReply = computed(() => status.value === 'HANDLING')
+const canReject = computed(() => status.value === 'PENDING')
 const canArchive = computed(() => status.value === 'REPLIED')
+const canMerge = computed(() => status.value === 'PENDING' || status.value === 'HANDLING')
+const showActions = computed(
+  () => canAccept.value || canReply.value || canReject.value || canArchive.value,
+)
 
 function notifyQueue() {
   window.dispatchEvent(new CustomEvent('cv:feedback-changed'))
@@ -44,6 +50,7 @@ function notifyQueue() {
 async function load() {
   loading.value = true
   error.value = ''
+  selectedSimilar.value = []
   try {
     const key = id.value
     const [item, replyList, similarList] = await Promise.all([
@@ -117,8 +124,25 @@ function reject() {
 
 function mergeSimilar() {
   const target = detail.value
-  if (!target || similar.value.length === 0) return
-  void run(() => adminApi.merge(target.id, similar.value.map((s) => s.feedbackId)))
+  if (!target) return
+  if (!canMerge.value) {
+    actionError.value = '当前状态不可合并意见。'
+    return
+  }
+  if (selectedSimilar.value.length === 0) {
+    actionError.value = '先勾选要合并的意见。'
+    return
+  }
+  const ids = [...selectedSimilar.value]
+  const ok = window.confirm(`确认将选中的 ${ids.length} 条意见合并到 #${target.id}？合并后不可撤销。`)
+  if (!ok) return
+  void run(() => adminApi.merge(target.id, ids))
+}
+
+function backToPending() {
+  const target = detail.value
+  if (!target) return
+  void run(() => adminApi.updateStatus(target.id, 'PENDING', '退回待处理'))
 }
 
 async function generateDraft() {
@@ -155,10 +179,14 @@ watch(id, () => {
   rejectOpen.value = false
   aiNotice.value = ''
   actionError.value = ''
+  selectedSimilar.value = []
   void load()
 })
 
-onMounted(load)
+onMounted(() => {
+  void loadTags()
+  void load()
+})
 </script>
 
 <template>
@@ -182,6 +210,22 @@ onMounted(load)
         <p>{{ detail.content }}</p>
       </section>
 
+      <section v-if="detail.images && detail.images.length" aria-label="意见图片" class="dossier__images">
+        <h2 class="dossier__h">图片</h2>
+        <div class="img-grid">
+          <a
+            v-for="img in detail.images"
+            :key="img.id"
+            :href="img.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="img-grid__item"
+          >
+            <img :src="img.url" :alt="img.fileName || '意见附图'" loading="lazy" />
+          </a>
+        </div>
+      </section>
+
       <hr class="rule" />
 
       <section aria-label="AI 判断">
@@ -200,7 +244,7 @@ onMounted(load)
               @change="changeTag(($event.target as HTMLSelectElement).value)"
             >
               <option v-if="detail.tagId == null" value="">未分类</option>
-              <option v-for="o in TAG_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+              <option v-for="o in tagOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
             </select>
           </div>
         </FieldRow>
@@ -234,14 +278,23 @@ onMounted(load)
           <h2 class="dossier__h">相似意见</h2>
           <ul class="similar">
             <li v-for="s in similar" :key="s.feedbackId" class="similar__item">
-              <span class="faint num">#{{ s.feedbackId }}</span>
-              <span class="similar__title">{{ s.title }}</span>
-              <span class="num faint">{{ Math.round(s.similarity * 100) }}% 相似</span>
+              <label class="similar__label">
+                <input v-model="selectedSimilar" type="checkbox" :value="s.feedbackId" />
+                <span class="faint num">#{{ s.feedbackId }}</span>
+                <span class="similar__title">{{ s.title }}</span>
+                <span class="num faint">{{ Math.round(s.similarity * 100) }}% 相似</span>
+              </label>
             </li>
           </ul>
-          <button class="btn" type="button" :disabled="busy" @click="mergeSimilar">
-            合并这些意见
+          <button
+            class="btn"
+            type="button"
+            :disabled="busy || selectedSimilar.length === 0 || !canMerge"
+            @click="mergeSimilar"
+          >
+            合并选中的 {{ selectedSimilar.length }} 条
           </button>
+          <p v-if="!canMerge" class="faint">当前状态不可合并意见。</p>
         </section>
       </template>
 
@@ -261,45 +314,32 @@ onMounted(load)
         </section>
       </template>
 
-      <template v-if="canReply || canArchive">
+      <template v-if="showActions">
         <hr class="rule-strong" />
-        <section aria-label="回复" class="reply">
-          <h2 class="dossier__h">{{ canReply ? '回复学生' : '已回复' }}</h2>
+        <section aria-label="处理" class="reply">
+          <h2 class="dossier__h">
+            {{ canReply ? '回复学生' : canArchive ? '已回复' : '处理这条意见' }}
+          </h2>
 
           <InlineNotice v-if="aiNotice" tone="warn">{{ aiNotice }}</InlineNotice>
           <InlineNotice v-if="actionError" tone="error">{{ actionError }}</InlineNotice>
 
-          <template v-if="canReply">
-            <button class="btn" type="button" :disabled="busy" @click="generateDraft">
-              {{ busy ? '处理中…' : 'AI 生成草稿' }}
+          <template v-if="canAccept">
+            <p class="faint reply__hint">先受理，进入处理中后再回复或退回待处理。</p>
+            <button class="btn btn-primary" type="button" :disabled="busy" @click="accept">
+              受理（进入处理中）
             </button>
-            <label class="field reply__field">
-              <span class="field-label">回复内容（发出前请确认措辞）</span>
-              <textarea
-                v-model="replyText"
-                class="textarea"
-                placeholder="草稿会填在这里，可以直接改。"
-                aria-label="回复内容"
-              />
-            </label>
-            <div class="reply__actions">
-              <button class="btn btn-primary" type="button" :disabled="busy" @click="sendReply">
-                发送回复
-              </button>
-              <button v-if="canAccept" class="btn" type="button" :disabled="busy" @click="accept">
-                先受理
-              </button>
-              <button
-                v-if="canReject"
-                class="btn btn-danger"
-                type="button"
-                :disabled="busy"
-                @click="rejectOpen = !rejectOpen"
-              >
-                下架这条
-              </button>
-            </div>
+          </template>
 
+          <template v-if="canReject">
+            <button
+              class="btn btn-danger reply__reject-btn"
+              type="button"
+              :disabled="busy"
+              @click="rejectOpen = !rejectOpen"
+            >
+              下架这条
+            </button>
             <div v-if="rejectOpen" class="reject">
               <label class="field">
                 <span class="field-label">下架原因（会记入审计日志）</span>
@@ -311,7 +351,31 @@ onMounted(load)
             </div>
           </template>
 
-          <template v-else>
+          <template v-if="canReply">
+            <button class="btn" type="button" :disabled="busy" @click="generateDraft">
+              {{ busy ? '处理中…' : 'AI 生成草稿' }}
+            </button>
+            <label class="field reply__field">
+              <span class="field-label">回复内容（发出前请确认措辞）</span>
+              <textarea
+                v-model="replyText"
+                class="textarea"
+                maxlength="1000"
+                placeholder="草稿会填在这里，可以直接改。"
+                aria-label="回复内容"
+              />
+            </label>
+            <div class="reply__actions">
+              <button class="btn btn-primary" type="button" :disabled="busy" @click="sendReply">
+                发送回复
+              </button>
+              <button class="btn" type="button" :disabled="busy" @click="backToPending">
+                退回待处理
+              </button>
+            </div>
+          </template>
+
+          <template v-if="canArchive">
             <p class="lede">这条已经回复过了。如果学生补充信息，会重新回到处理中。</p>
             <button class="btn" type="button" :disabled="busy" @click="archive">确认解决并关闭</button>
           </template>
@@ -373,6 +437,31 @@ onMounted(load)
   color: var(--ink);
 }
 
+.dossier__images {
+  padding: var(--sp-3) 0;
+}
+
+.img-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--sp-2);
+}
+
+.img-grid__item {
+  display: block;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--paper-raised);
+}
+
+.img-grid__item img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
 .dossier__h {
   font-size: var(--fs-sm);
   font-weight: 600;
@@ -415,6 +504,14 @@ section {
   border-bottom: 1px solid var(--rule);
 }
 
+.similar__label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  flex: 1;
+  cursor: pointer;
+}
+
 .similar__title {
   flex: 1;
 }
@@ -449,6 +546,14 @@ section {
 
 .reply__field {
   margin-top: var(--sp-3);
+}
+
+.reply__hint {
+  margin-bottom: var(--sp-2);
+}
+
+.reply__reject-btn {
+  margin-top: var(--sp-2);
 }
 
 .reply__actions {

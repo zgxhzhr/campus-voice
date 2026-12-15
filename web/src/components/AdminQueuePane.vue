@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElOption, ElPagination, ElSelect } from 'element-plus'
 import { adminApi } from '@/api'
 import type { AdminFeedbackQuery, Feedback, StatsOverview } from '@/api/types'
-import { EMOTION_OPTIONS, STATUS_OPTIONS, TAG_OPTIONS, fromNow, tagName } from '@/api/labels'
+import { EMOTION_OPTIONS, STATUS_OPTIONS, fromNow, tagName, tagOptions } from '@/api/labels'
 import StampBadge from './StampBadge.vue'
 import EmptyState from './EmptyState.vue'
 import InlineNotice from './InlineNotice.vue'
@@ -24,6 +24,10 @@ const size = 10
 const loading = ref(false)
 const error = ref('')
 const stats = ref<StatsOverview | null>(null)
+const tags = tagOptions
+const negativeCount = computed(
+  () => stats.value?.byEmotion?.NEGATIVE ?? stats.value?.emotion_NEGATIVE ?? 0,
+)
 
 async function load() {
   loading.value = true
@@ -91,7 +95,7 @@ onUnmounted(() => window.removeEventListener('cv:feedback-changed', onExternalCh
         <span>条意见</span>
       </span>
       <span class="queue__stat">
-        <b class="num">{{ stats?.emotion_NEGATIVE ?? 0 }}</b>
+        <b class="num">{{ negativeCount }}</b>
         <span>条负面</span>
       </span>
       <span class="queue__stat">
@@ -102,7 +106,7 @@ onUnmounted(() => window.removeEventListener('cv:feedback-changed', onExternalCh
 
     <div class="queue__filters">
       <ElSelect v-model="filters.tagId" size="small" placeholder="分类" clearable>
-        <ElOption v-for="o in TAG_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+        <ElOption v-for="o in tags" :key="o.id" :label="o.name" :value="o.id" />
       </ElSelect>
       <ElSelect v-model="filters.status" size="small" placeholder="状态" clearable>
         <ElOption v-for="o in STATUS_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />

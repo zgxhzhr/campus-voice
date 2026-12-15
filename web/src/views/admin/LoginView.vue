@@ -13,6 +13,7 @@ const username = ref('')
 const password = ref('')
 const error = ref('')
 const pending = ref(false)
+const showDevHint = import.meta.env.DEV && import.meta.env.VITE_USE_MOCK !== 'false'
 
 async function submit() {
   error.value = ''
@@ -58,7 +59,7 @@ async function submit() {
         </button>
       </form>
 
-      <p class="faint login__hint">开发环境模拟账号：admin / admin123</p>
+      <p v-if="showDevHint" class="faint login__hint">开发环境模拟账号：admin / admin123</p>
       <RouterLink to="/" class="login__back">返回学生端</RouterLink>
     </div>
   </div>

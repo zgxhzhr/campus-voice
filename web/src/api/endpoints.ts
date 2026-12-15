@@ -2,6 +2,7 @@
  * 接口路径唯一来源 —— 与后端 DDD §5 / 08_前后端接口对接契约 §六 一致。
  */
 export const EP = {
+  tags: '/api/v1/tags',
   student: {
     sendCode: '/api/v1/student/auth/send-code',
     verifyCode: '/api/v1/student/auth/verify-code',

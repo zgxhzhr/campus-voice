@@ -113,6 +113,7 @@ export const feedbackStore: Feedback[] = INPUTS.map((input) => ({
   aiConfidence: input.confidence,
   createdAt: hoursAgo(input.hours),
   updatedAt: hoursAgo(Math.max(0, input.hours - 6)),
+  images: [],
 }))
 
 export const replyStore: FeedbackReply[] = [
@@ -143,6 +144,14 @@ export const replyStore: FeedbackReply[] = [
 ]
 
 export const ADMIN_CREDENTIALS = { username: 'admin', password: 'admin123' }
+
+export const TAG_SEED = [
+  { id: 1, name: '教学', color: '#3B82F6' },
+  { id: 2, name: '后勤', color: '#EFAA17' },
+  { id: 3, name: '设施', color: '#27D2BF' },
+  { id: 4, name: '安全', color: '#E8463A' },
+  { id: 5, name: '其他', color: '#85FABF' },
+]
 
 export const DRAFTS = [
   '同学你好，你反映的情况我们已核实。相关部门已安排人员现场处理，预计本周内完成，进展会在这里同步给你。感谢你的反馈。',

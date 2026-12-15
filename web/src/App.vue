@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { loadTags } from '@/api/labels'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -17,7 +18,10 @@ function onExpired() {
   auth.logoutStudent()
 }
 
-onMounted(() => window.addEventListener('cv:auth-expired', onExpired))
+onMounted(() => {
+  window.addEventListener('cv:auth-expired', onExpired)
+  void loadTags()
+})
 onUnmounted(() => window.removeEventListener('cv:auth-expired', onExpired))
 </script>
 

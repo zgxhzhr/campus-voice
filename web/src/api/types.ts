@@ -10,8 +10,15 @@ export type FeedbackStatus =
 
 export type Emotion = 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL' | 'UNCERTAIN'
 
-/** 分类：后端用数字 ID，1 教学 / 2 后勤 / 3 设施 / 4 安全 / 5 其他 */
-export type TagId = 1 | 2 | 3 | 4 | 5
+/** 分类 ID 由后端 /api/v1/tags 下发，前端不写死值域 */
+export type TagId = number
+
+/** GET /api/v1/tags */
+export interface TagOption {
+  id: number
+  name: string
+  color?: string | null
+}
 
 export interface ApiResult<T> {
   code: number
@@ -43,6 +50,8 @@ export interface Feedback {
   aiFlagged?: string | null
   createdAt: string
   updatedAt: string
+  /** 仅详情接口返回（FeedbackDetailVO） */
+  images?: FeedbackImage[]
 }
 
 /** 回复历史（后端 FeedbackReply 实体，字段名是 replyContent / senderRole） */
@@ -63,10 +72,11 @@ export interface SimilarItem {
 
 export interface FeedbackImage {
   id: number
-  feedbackId: number
-  minioPath: string
-  fileName: string
-  mimeType: string
+  fileName: string | null
+  fileSize: number | null
+  mimeType: string | null
+  url: string
+  createdAt: string
 }
 
 /** 认证响应（后端 TokenResponse） */
@@ -79,6 +89,7 @@ export interface TokenResult {
 /** 发送验证码响应：dev 降级时回显 devCode */
 export interface SendCodeResult {
   sent: boolean
+  cooldownSeconds?: number
   devCode?: string
 }
 
@@ -96,12 +107,12 @@ export interface AdminFeedbackQuery {
   emotion?: string
 }
 
-/**
- * 统计：后端返回扁平 Map —— total、avgProcessHours，以及
- * tag_1..tag_5、emotion_NEGATIVE、status_PENDING 等计数键。
- */
+/** 统计：结构化字段为主，旧扁平键仅保留兼容 */
 export interface StatsOverview {
   total: number
   avgProcessHours: number
-  [key: string]: number
+  byTag?: { tagId: number; count: number }[]
+  byEmotion?: Record<string, number>
+  byStatus?: Record<string, number>
+  emotion_NEGATIVE?: number
 }

@@ -22,6 +22,8 @@ export const useAuthStore = defineStore('auth', () => {
   function logoutStudent() {
     clearTokens('student')
     studentToken.value = null
+    studentEmail.value = ''
+    localStorage.removeItem(EMAIL_KEY)
   }
 
   function loginAdmin(token: string, refreshToken: string) {

@@ -15,10 +15,12 @@ const loading = ref(true)
 const error = ref('')
 const followUp = ref('')
 const sending = ref(false)
+const uploadInput = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
+const uploadNotice = ref('')
 
-const canFollowUp = computed(
-  () => detail.value?.status === 'REPLIED' || detail.value?.status === 'HANDLING',
-)
+const canFollowUp = computed(() => detail.value?.status === 'REPLIED')
+const uploadPartial = computed(() => route.query.upload === 'partial')
 
 async function load() {
   loading.value = true
@@ -50,6 +52,37 @@ async function submitFollowUp() {
   }
 }
 
+function pickImages() {
+  uploadInput.value?.click()
+}
+
+async function onImagesPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const picked = Array.from(input.files ?? [])
+  input.value = ''
+  if (!detail.value || picked.length === 0) return
+  uploading.value = true
+  uploadNotice.value = ''
+  let failed = 0
+  for (const file of picked) {
+    if (!file.type.startsWith('image/') || file.size > 5 * 1024 * 1024) {
+      failed += 1
+      continue
+    }
+    try {
+      await studentApi.upload(detail.value.id, file)
+    } catch {
+      failed += 1
+    }
+  }
+  try {
+    await load()
+  } finally {
+    uploading.value = false
+    uploadNotice.value = failed > 0 ? `${failed} 张图片上传失败（格式/大小不符或存储未启用）` : ''
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -73,6 +106,41 @@ onMounted(load)
       <hr class="rule" />
 
       <p class="detail__content">{{ detail.content }}</p>
+
+      <InlineNotice v-if="uploadPartial" tone="warn">
+        意见已提交，但部分图片上传失败（存储未启用或网络异常），可在下面重新添加。
+      </InlineNotice>
+      <InlineNotice v-if="uploadNotice" tone="warn">{{ uploadNotice }}</InlineNotice>
+
+      <section class="detail__images" aria-label="意见图片">
+        <h2 class="detail__h">图片</h2>
+        <div v-if="detail.images && detail.images.length" class="img-grid">
+          <a
+            v-for="img in detail.images"
+            :key="img.id"
+            :href="img.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="img-grid__item"
+          >
+            <img :src="img.url" :alt="img.fileName || '意见附图'" loading="lazy" />
+          </a>
+        </div>
+        <p v-else class="faint">还没有图片。</p>
+        <button class="btn btn-sm" type="button" :disabled="uploading" @click="pickImages">
+          {{ uploading ? '上传中…' : '补充图片' }}
+        </button>
+        <input
+          ref="uploadInput"
+          class="file-input"
+          type="file"
+          accept="image/*"
+          multiple
+          aria-label="选择要补充的图片"
+          @change="onImagesPicked"
+        />
+        <p class="faint detail__hint">单张不超过 5MB；图片可选，上传失败不影响意见本身。</p>
+      </section>
 
       <template v-if="replies.length">
         <hr class="rule" />
@@ -137,6 +205,40 @@ onMounted(load)
 .detail__content {
   padding: var(--sp-4) 0;
   white-space: pre-wrap;
+}
+
+.detail__hint {
+  margin-top: var(--sp-1);
+}
+
+.file-input {
+  display: none;
+}
+
+.detail__images {
+  padding: var(--sp-3) 0;
+}
+
+.img-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 var(--sp-3);
+}
+
+.img-grid__item {
+  display: block;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--paper-raised);
+}
+
+.img-grid__item img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
 }
 
 .detail__h {

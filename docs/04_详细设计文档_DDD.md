@@ -88,7 +88,7 @@ campus-voice/
 │   ├── CampusVoiceServerApplication.java # 启动类
 │   ├── config/                            # 配置类
 │   │   ├── SecurityConfig.java            # JWT / 拦截器
-│   │   ├── CorsConfig.java                # 跨域
+│   │   ├── WebConfig.java                 # 跨域白名单 + JWT 拦截器注册
 │   │   ├── AiConfig.java                  # AI 供应商配置
 │   │   └── MinioConfig.java               # MinIO 配置
 │   ├── controller/
@@ -558,7 +558,7 @@ public interface AiService {
 
 ### 4.2 审计日志拦截器
 
-所有 AI 调用自动写入 `ai_audit_log`，拦截器统一处理：
+所有 AI 调用由 `AiGateway` 统一写入 `ai_audit_log`（含成功、降级与人工修改）：
 
 ```
 Controller → Service → AiService.classify()
@@ -571,8 +571,8 @@ Controller → Service → AiService.classify()
                  └────────────┬────────────┘
                               │
                               ▼
-              AuditLogInterceptor
-              自动写入 ai_audit_log
+                 AiGateway 执行后写 ai_audit_log
+                 （成功/降级/人工修改均留痕）
 ```
 
 ---
@@ -586,11 +586,19 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/student/auth/send-code` | ❌ | 发送邮箱验证码 |
 | POST | `/api/v1/student/auth/verify-code` | ❌ | 验证后返回匿名 token |
 | POST | `/api/v1/student/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅学生域） |
-| POST | `/api/v1/student/feedback` | ✅ | 提交意见（含图片 multipart） |
+| POST | `/api/v1/student/feedback` | ✅ | 提交意见（JSON；图片走独立上传接口） |
 | GET  | `/api/v1/student/feedback/mine` | ✅ | 我的意见列表 |
-| GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（含回复历史） |
+| GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（含 `images` 数组） |
+| GET  | `/api/v1/student/feedback/{id}/replies` | ✅ | 回复历史 |
 | POST | `/api/v1/student/feedback/{id}/reply` | ✅ | 补充反馈 |
-| POST | `/api/v1/student/upload` | ✅ | 上传图片到 MinIO |
+| POST | `/api/v1/student/feedback/{id}/upload` | ✅ | 上传图片到 MinIO（multipart 字段 `file`，先建单后传图） |
+| GET  | `/api/v1/student/tags/suggest` | ✅ | 标签建议（`string[]`） |
+
+### 5.1.1 公共接口
+
+| 方法 | 路径 | 认证 | 说明 |
+|---|---|---|---|
+| GET | `/api/v1/tags` | ❌ | 全部分类 `[{id,name,color}]` |
 
 ### 5.2 管理员端
 
@@ -599,7 +607,9 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/admin/auth/login` | ❌ | 管理员登录 |
 | POST | `/api/v1/admin/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅管理员域） |
 | GET  | `/api/v1/admin/feedback` | ✅ | 意见列表（支持筛选） |
-| GET  | `/api/v1/admin/feedback/{id}` | ✅ | 意见详情 |
+| GET  | `/api/v1/admin/feedback/{id}` | ✅ | 意见详情（含 `images` 数组） |
+| GET  | `/api/v1/admin/feedback/{id}/replies` | ✅ | 回复历史 |
+| GET  | `/api/v1/admin/feedback/{id}/similar` | ✅ | 相似意见 |
 | PUT  | `/api/v1/admin/feedback/{id}/tag` | ✅ | 修改分类标签（人工确认 AI） |
 | PUT  | `/api/v1/admin/feedback/{id}/emotion` | ✅ | 修改情绪极性 |
 | PUT  | `/api/v1/admin/feedback/{id}/status` | ✅ | 状态流转 |

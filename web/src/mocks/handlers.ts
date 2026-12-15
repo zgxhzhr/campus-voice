@@ -1,6 +1,6 @@
 import { HttpResponse, delay, http as mswHttp } from 'msw'
-import type { Emotion, FeedbackStatus } from '@/api/types'
-import { ADMIN_CREDENTIALS, DRAFTS, feedbackStore, replyStore } from './seed'
+import type { Emotion, FeedbackImage, FeedbackStatus } from '@/api/types'
+import { ADMIN_CREDENTIALS, DRAFTS, TAG_SEED, feedbackStore, replyStore } from './seed'
 
 /** 模拟后端契约：HTTP 状态码与 body.code 一致 */
 function ok<T>(data: T) {
@@ -24,17 +24,32 @@ function tokens(realm: 'student' | 'admin') {
   return {
     token: `${realm}-${Date.now()}`,
     refreshToken: `${realm}-refresh-${Date.now()}`,
-    type: 'Bearer',
+    type: realm.toUpperCase(),
   }
 }
 
+const ALLOWED_TRANSITIONS: Record<FeedbackStatus, FeedbackStatus[]> = {
+  PENDING: ['HANDLING', 'REJECTED'],
+  HANDLING: ['REPLIED', 'PENDING'],
+  REPLIED: ['CLOSED', 'HANDLING'],
+  CLOSED: ['PENDING'],
+  REJECTED: ['PENDING'],
+  MERGED: [],
+}
+
 export const handlers = [
+  // ---------- 公共接口 ----------
+  mswHttp.get('/api/v1/tags', async () => {
+    await delay(150)
+    return ok(TAG_SEED)
+  }),
+
   // ---------- 学生端认证 ----------
   mswHttp.post('/api/v1/student/auth/send-code', async ({ request }) => {
     await delay(400)
     const body = (await request.json()) as { email?: string }
     if (!body.email || !/^\S+@\S+\.\S+$/.test(body.email)) return bizFail(400, '邮箱格式不正确')
-    return ok({ sent: true, devCode: '123456' })
+    return ok({ sent: true, cooldownSeconds: 60, devCode: '123456' })
   }),
 
   mswHttp.post('/api/v1/student/auth/verify-code', async ({ request }) => {
@@ -70,6 +85,7 @@ export const handlers = [
       aiConfidence: 0.71,
       createdAt: now,
       updatedAt: now,
+      images: [],
     }
     feedbackStore.unshift(item)
     return ok(item)
@@ -109,6 +125,7 @@ export const handlers = [
     if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
+    if (item.status !== 'REPLIED') return bizFail(400, '仅已回复的意见可补充信息')
     const body = (await request.json()) as { content: string }
     replyStore.push({
       id: Date.now(),
@@ -122,26 +139,29 @@ export const handlers = [
     return ok(null)
   }),
 
-  mswHttp.post('/api/v1/student/feedback/:id/upload', async ({ params }) => {
+  mswHttp.post('/api/v1/student/feedback/:id/upload', async ({ request, params }) => {
     await delay(500)
-    return ok({
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const item = find(params.id)
+    if (!item) return bizFail(404, '意见不存在')
+    const image: FeedbackImage = {
       id: Date.now(),
-      feedbackId: Number(params.id),
-      minioPath: 'mock/path.png',
       fileName: 'screenshot.png',
+      fileSize: 1024,
       mimeType: 'image/png',
-    })
+      url: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="%23e8e4da"/><text x="160" y="128" text-anchor="middle" fill="%23555" font-size="16">mock image</text></svg>',
+      createdAt: new Date().toISOString(),
+    }
+    item.images = [...(item.images ?? []), image]
+    return ok(image)
   }),
 
-  mswHttp.get('/api/v1/student/tags/suggest', async () => {
+  mswHttp.get('/api/v1/student/tags/suggest', async ({ request }) => {
     await delay(200)
-    return ok([
-      { id: 1, name: '教学' },
-      { id: 2, name: '后勤' },
-      { id: 3, name: '设施' },
-      { id: 4, name: '安全' },
-      { id: 5, name: '其他' },
-    ])
+    const url = new URL(request.url)
+    const prefix = url.searchParams.get('prefix') || ''
+    const names = TAG_SEED.map((t) => t.name)
+    return ok(prefix ? names.filter((n) => n.includes(prefix)) : names)
   }),
 
   // ---------- 管理端认证 ----------
@@ -242,6 +262,9 @@ export const handlers = [
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
     const body = (await request.json()) as { targetStatus: FeedbackStatus }
+    if (!ALLOWED_TRANSITIONS[item.status]?.includes(body.targetStatus)) {
+      return bizFail(400, `非法状态流转: ${item.status} -> ${body.targetStatus}`)
+    }
     item.status = body.targetStatus
     item.updatedAt = new Date().toISOString()
     return ok(null)
@@ -260,6 +283,7 @@ export const handlers = [
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
+    if (item.status !== 'HANDLING') return bizFail(400, `非法状态流转: ${item.status} -> REPLIED`)
     const body = (await request.json()) as { content: string }
     replyStore.push({
       id: Date.now(),
@@ -279,7 +303,21 @@ export const handlers = [
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
+    if (!['PENDING', 'HANDLING'].includes(item.status)) {
+      return bizFail(400, '仅待处理或处理中的意见可以合并')
+    }
     const body = (await request.json()) as { sourceIds: number[] }
+    if (!Array.isArray(body.sourceIds) || body.sourceIds.length === 0) {
+      return bizFail(400, '请选择要合并的意见')
+    }
+    for (const sid of body.sourceIds) {
+      const other = find(String(sid))
+      if (!other) return bizFail(404, `源意见不存在: ${sid}`)
+      if (other.id === item.id) return bizFail(400, '不能将意见合并到自身')
+      if (!['PENDING', 'HANDLING'].includes(other.status)) {
+        return bizFail(400, `仅待处理或处理中的意见可以合并，当前状态: ${other.status}`)
+      }
+    }
     for (const sid of body.sourceIds) {
       const other = find(String(sid))
       if (other) {
@@ -295,6 +333,7 @@ export const handlers = [
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
     const item = find(params.id)
     if (!item) return bizFail(404, '意见不存在')
+    if (item.status !== 'PENDING') return bizFail(400, `非法状态流转: ${item.status} -> REJECTED`)
     item.status = 'REJECTED'
     item.updatedAt = new Date().toISOString()
     return ok(null)
@@ -303,6 +342,19 @@ export const handlers = [
   mswHttp.get('/api/v1/admin/stats/overview', async ({ request }) => {
     await delay(300)
     if (!authorized(request, 'admin')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const byTag = TAG_SEED.map((t) => ({
+      tagId: t.id,
+      count: feedbackStore.filter((f) => f.tagId === t.id).length,
+    }))
+    const byEmotion: Record<string, number> = { POSITIVE: 0, NEGATIVE: 0, NEUTRAL: 0, UNCERTAIN: 0 }
+    const byStatus: Record<string, number> = {
+      PENDING: 0,
+      HANDLING: 0,
+      REPLIED: 0,
+      CLOSED: 0,
+      REJECTED: 0,
+      MERGED: 0,
+    }
     const stats: Record<string, number> = { total: feedbackStore.length, avgProcessHours: 18.4 }
     for (const f of feedbackStore) {
       if (f.tagId != null) {
@@ -310,12 +362,14 @@ export const handlers = [
         stats[key] = (stats[key] || 0) + 1
       }
       if (f.emotion) {
+        byEmotion[f.emotion] = (byEmotion[f.emotion] || 0) + 1
         const key = `emotion_${f.emotion}`
         stats[key] = (stats[key] || 0) + 1
       }
+      byStatus[f.status] = (byStatus[f.status] || 0) + 1
       const skey = `status_${f.status}`
       stats[skey] = (stats[skey] || 0) + 1
     }
-    return ok(stats)
+    return ok({ ...stats, byTag, byEmotion, byStatus })
   }),
 ]

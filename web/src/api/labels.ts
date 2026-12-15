@@ -1,4 +1,7 @@
-import type { Emotion, FeedbackStatus } from './types'
+import { ref } from 'vue'
+import { studentHttp } from './client'
+import { EP } from './endpoints'
+import type { Emotion, FeedbackStatus, TagOption } from './types'
 
 /** 状态文案：与后端契约 §四 的展示建议一致 */
 export const STATUS_LABEL: Record<FeedbackStatus, string> = {
@@ -23,23 +26,43 @@ export const STATUS_OPTIONS: { value: FeedbackStatus; label: string }[] = (
   Object.keys(STATUS_LABEL) as FeedbackStatus[]
 ).map((value) => ({ value, label: STATUS_LABEL[value] }))
 
-/** 分类：后端用 tagId 数字，名称以 data.sql 的 feedback_tag 为准 */
-export const TAG_LABEL: Record<number, string> = {
-  1: '教学',
-  2: '后勤',
-  3: '设施',
-  4: '安全',
-  5: '其他',
-}
+/** 分类兜底：接口失败或加载前使用；成功后由 GET /api/v1/tags 覆盖 */
+const FALLBACK_TAGS: TagOption[] = [
+  { id: 1, name: '教学', color: '#3B82F6' },
+  { id: 2, name: '后勤', color: '#EFAA17' },
+  { id: 3, name: '设施', color: '#27D2BF' },
+  { id: 4, name: '安全', color: '#E8463A' },
+  { id: 5, name: '其他', color: '#85FABF' },
+]
 
-export const TAG_OPTIONS: { value: number; label: string }[] = [1, 2, 3, 4, 5].map((id) => ({
-  value: id,
-  label: TAG_LABEL[id],
-}))
+export const tagOptions = ref<TagOption[]>(FALLBACK_TAGS)
+
+let tagsLoaded = false
+let loadingTags: Promise<void> | null = null
+
+/** 初始化/刷新分类列表；失败时保留内置兜底，不阻断页面 */
+export async function loadTags(force = false): Promise<void> {
+  if (tagsLoaded && !force) return
+  if (loadingTags && !force) return loadingTags
+  loadingTags = (async () => {
+    try {
+      const list = await studentHttp.get<TagOption[]>(EP.tags)
+      if (Array.isArray(list) && list.length > 0) {
+        tagOptions.value = list
+        tagsLoaded = true
+      }
+    } catch {
+      // 保持兜底列表；下次进入页面再尝试
+    } finally {
+      loadingTags = null
+    }
+  })()
+  return loadingTags
+}
 
 export function tagName(tagId: number | null | undefined): string {
   if (tagId == null) return '未分类'
-  return TAG_LABEL[tagId] ?? `标签${tagId}`
+  return tagOptions.value.find((t) => t.id === tagId)?.name ?? `标签${tagId}`
 }
 
 export const EMOTION_LABEL: Record<Emotion, string> = {

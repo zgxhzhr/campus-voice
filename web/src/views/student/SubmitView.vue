@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { studentApi } from '@/api'
-import { TAG_OPTIONS } from '@/api/labels'
+import { loadTags, tagOptions } from '@/api/labels'
 import { useAuthStore } from '@/stores/auth'
 import InlineNotice from '@/components/InlineNotice.vue'
 
@@ -14,6 +14,9 @@ const content = ref('')
 const tagId = ref<number | null>(null)
 const error = ref('')
 const pending = ref(false)
+const files = ref<File[]>([])
+const fileInput = ref<HTMLInputElement | null>(null)
+const uploadNotice = ref('')
 
 const email = ref(auth.studentEmail)
 const code = ref('')
@@ -24,10 +27,9 @@ const codeSent = ref(false)
 const devCode = ref('')
 let timer: number | undefined
 
-const titleLeft = computed(() => 50 - title.value.length)
-const formReady = computed(
-  () => title.value.trim().length > 0 && content.value.trim().length > 0 && tagId.value !== null,
-)
+const titleLeft = computed(() => 100 - title.value.length)
+const formReady = computed(() => title.value.trim().length > 0 && content.value.trim().length > 0)
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024
 
 function startCooldown(seconds: number) {
   cooldown.value = seconds
@@ -39,6 +41,7 @@ function startCooldown(seconds: number) {
 }
 
 onUnmounted(() => window.clearInterval(timer))
+onMounted(() => void loadTags())
 
 async function sendCode() {
   error.value = ''
@@ -51,8 +54,7 @@ async function sendCode() {
     const res = await studentApi.sendCode(email.value)
     codeSent.value = true
     devCode.value = res.devCode || ''
-    // 契约未返回冷却秒数，按业务规则（60 秒）倒计时
-    startCooldown(60)
+    startCooldown(res.cooldownSeconds ?? 60)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '验证码发送失败'
   } finally {
@@ -86,6 +88,37 @@ function changeEmail() {
   devCode.value = ''
 }
 
+function pickFiles() {
+  fileInput.value?.click()
+}
+
+function onFilesPicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const picked = Array.from(input.files ?? [])
+  input.value = ''
+  if (picked.length === 0) return
+  uploadNotice.value = ''
+  const accepted: File[] = []
+  const rejected: string[] = []
+  for (const file of picked) {
+    if (!file.type.startsWith('image/')) {
+      rejected.push(`${file.name}（不是图片）`)
+    } else if (file.size > MAX_IMAGE_SIZE) {
+      rejected.push(`${file.name}（超过 5MB）`)
+    } else {
+      accepted.push(file)
+    }
+  }
+  files.value = [...files.value, ...accepted]
+  if (rejected.length > 0) {
+    uploadNotice.value = `已忽略：${rejected.join('、')}`
+  }
+}
+
+function removeFile(index: number) {
+  files.value = files.value.filter((_, i) => i !== index)
+}
+
 async function submit() {
   error.value = ''
   if (!auth.studentReady) {
@@ -93,17 +126,29 @@ async function submit() {
     return
   }
   if (!formReady.value) {
-    error.value = '标题、内容和分类都要填。'
+    error.value = '标题和内容都要填。'
     return
   }
   pending.value = true
   try {
-    await studentApi.submit({
+    const created = await studentApi.submit({
       title: title.value.trim(),
       content: content.value.trim(),
       tagId: tagId.value,
     })
-    await router.push({ name: 'student-mine', query: { submitted: '1' } })
+    let failed = 0
+    for (const file of files.value) {
+      try {
+        await studentApi.upload(created.id, file)
+      } catch {
+        failed += 1
+      }
+    }
+    await router.push({
+      name: 'student-detail',
+      params: { id: created.id },
+      query: failed > 0 ? { upload: 'partial' } : {},
+    })
   } catch (e) {
     error.value = e instanceof Error ? e.message : '提交失败，内容已保留'
   } finally {
@@ -120,8 +165,8 @@ async function submit() {
     <form class="submit__form" @submit.prevent="submit">
       <label class="field">
         <span class="field-label">标题</span>
-        <input v-model="title" class="input" maxlength="50" placeholder="一句话说明是什么事" />
-        <span v-if="titleLeft < 10" class="counter">还能写 {{ titleLeft }} 字</span>
+        <input v-model="title" class="input" maxlength="100" placeholder="一句话说明是什么事" />
+        <span v-if="titleLeft < 20" class="counter">还能写 {{ titleLeft }} 字</span>
       </label>
 
       <label class="field">
@@ -136,26 +181,48 @@ async function submit() {
       </label>
 
       <div class="field">
-        <span class="field-label">分类</span>
+        <span class="field-label">分类（可选，不选由 AI 自动判断）</span>
         <div class="chips" role="group" aria-label="选择分类">
           <button
-            v-for="o in TAG_OPTIONS"
-            :key="o.value"
+            v-for="o in tagOptions"
+            :key="o.id"
             type="button"
             class="chip"
-            :class="{ 'chip--on': tagId === o.value }"
-            :aria-pressed="tagId === o.value"
-            @click="tagId = o.value"
+            :class="{ 'chip--on': tagId === o.id }"
+            :aria-pressed="tagId === o.id"
+            @click="tagId = tagId === o.id ? null : o.id"
           >
-            {{ o.label }}
+            {{ o.name }}
           </button>
         </div>
+        <p class="faint submit__hint">再次点击可取消选择；管理员会在处理前确认 AI 分类。</p>
       </div>
 
       <div class="field">
         <span class="field-label">截图（可选）</span>
-        <button class="btn" type="button" disabled>添加图片</button>
-        <p class="faint submit__hint">图片需先提交意见、再按反馈 ID 上传，接入时补上。</p>
+        <button class="btn" type="button" :disabled="pending" @click="pickFiles">添加图片</button>
+        <input
+          ref="fileInput"
+          class="file-input"
+          type="file"
+          accept="image/*"
+          multiple
+          aria-label="选择要上传的图片"
+          @change="onFilesPicked"
+        />
+        <div v-if="files.length > 0" class="picked">
+          <div v-for="(file, index) in files" :key="`${file.name}-${index}`" class="picked__row">
+            <span class="picked__name">{{ file.name }}</span>
+            <span class="faint num">{{ Math.max(1, Math.round(file.size / 1024)) }} KB</span>
+            <button class="btn btn-sm" type="button" :disabled="pending" @click="removeFile(index)">
+              移除
+            </button>
+          </div>
+        </div>
+        <p v-if="uploadNotice" class="faint submit__hint">{{ uploadNotice }}</p>
+        <p class="faint submit__hint">
+          单张不超过 5MB。文字提交成功后逐张上传；图片上传失败不影响文字意见，可在详情页补传。
+        </p>
       </div>
 
       <hr class="rule" />
@@ -273,6 +340,32 @@ async function submit() {
 
 .submit__hint {
   margin-top: var(--sp-1);
+}
+
+.file-input {
+  display: none;
+}
+
+.picked {
+  margin-top: var(--sp-2);
+  border-top: 1px solid var(--rule);
+}
+
+.picked__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-sm);
+}
+
+.picked__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .submit__btn {

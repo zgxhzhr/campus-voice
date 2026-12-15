@@ -114,7 +114,7 @@ campus-voice/
 | 对象存储 | MinIO（S3 兼容） | 存意见截图，可无缝换对象存储 |
 | 认证 | JWT | 学生匿名 token + 管理员登录 token 两套 |
 | 邮件 | SMTP | 验证码 + 回复通知，不可用时降级 |
-| 前端（另仓） | Vue 3 + Vite + Element Plus + Pinia | 学生端响应式 / 管理端后台 |
+| 前端（本仓 `web/`） | Vue 3 + Vite + Element Plus + Pinia | 学生端响应式 / 管理端后台 |
 | 构建 | Gradle（含 GraalVM Native 插件） | `gradlew` 已随仓库提供 |
 
 AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大模型供应商**，业务代码不依赖具体厂商。
@@ -134,6 +134,9 @@ AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大�
 | 敏感内容 | XSS 过滤（`XssFilter` + HTML 实体转义）、参数化查询防注入 |
 | 防刷 | 验证码 10 分钟有效、同邮箱每日上限 5 条、验证码接口 60s 冷却 |
 | 防爆破 | 管理员登录 5 次失败锁定 30 分钟 |
+
+> 注：登录失败锁定、验证码错误作废与审计留痕当前存在事务回滚/字段缺失缺陷，
+> 修复要求与验收标准见 [10 后端修改文档](docs/10_后端修改文档.md)。
 
 > 早期草案使用 MD5 + 盐（课堂快速实现），详细设计已升级为 **SHA-256/不可逆 + AES-GCM/可逆** 的分工方案，
 > 相关权衡与遗留项记录在开发文档的技术债清单中。
@@ -172,6 +175,8 @@ MYSQL_PASSWORD=你的MySQL密码
 JWT_SECRET=至少32字节随机字符串
 MASKING_PEPPER=脱敏固定盐
 ENCRYPTION_MASTER_KEY=Base64编码的32字节AES密钥
+SQL_INIT_MODE=always          # 仅首次启动建表与初始化，之后改为 never
+MAIL_DEV_SHOW_CODE=false      # 生产必须关闭验证码回显
 # 可选：CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
 
@@ -183,12 +188,12 @@ ENCRYPTION_MASTER_KEY=Base64编码的32字节AES密钥
 ./gradlew nativeCompile
 ```
 
-> 数据库 DDL（`schema.sql`）与初始化数据（`data.sql`）随详细设计文档一并维护，
-> 在业务模块落地时加入 `src/main/resources/`。
+> 数据库 DDL（`schema.sql`）与初始化数据（`data.sql`）随详细设计文档一并维护，位于 `src/main/resources/`。
+> 首次启动需设置 `SQL_INIT_MODE=always` 建表与预置数据，之后改回 `never`（见[部署手册](docs/07_部署手册.md)）。
 
 ---
 
-## 目录结构（目标形态）
+## 目录结构
 
 ```
 campus-voice/
@@ -204,13 +209,14 @@ campus-voice/
 │   │   ├── EncryptionService     # AES-256-GCM（仅邮箱）
 │   │   └── ai/                   # AiService 网关 + 大模型/降级实现
 │   ├── entity/ mapper/ dto/ vo/
-│   ├── interceptor/     # JwtAuthInterceptor / AuditLogInterceptor
+│   ├── interceptor/     # JwtAuthInterceptor / AuthContext
 │   ├── filter/          # XssFilter
 │   └── exception/ util/ constant/
 ├── src/main/resources/
 │   ├── application.yaml
 │   ├── schema.sql       # 建表 DDL
 │   └── data.sql         # 初始化数据
+├── web/                 # Vue 3 前端（学生端 + 管理端）
 └── build.gradle
 ```
 
@@ -230,10 +236,16 @@ campus-voice/
 | `POST` | `/api/v1/student/auth/refresh-token` | 刷新 token |
 | `POST` | `/api/v1/student/feedback` | 提交意见（自动触发 AI 分类/情绪/敏感词） |
 | `GET` | `/api/v1/student/feedback/mine` | 我的意见列表（凭匿名 token） |
-| `GET` | `/api/v1/student/feedback/{id}` | 意见详情（含回复历史） |
+| `GET` | `/api/v1/student/feedback/{id}` | 意见详情（含 `images`；回复历史另调 `/replies`） |
 | `POST` | `/api/v1/student/feedback/{id}/reply` | 学生补充反馈 |
 | `GET` | `/api/v1/student/tags/suggest` | AI 标签补全 |
 | `POST` | `/api/v1/student/feedback/{id}/upload` | 图片上传（MinIO，未配置时降级） |
+
+**公共**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/v1/tags` | 全部分类（`[{id,name,color}]`，前端动态加载） |
 
 **管理端**
 
@@ -272,11 +284,12 @@ campus-voice/
 - [x] 意见 CRUD 与状态机（提交 / 回复 / 合并 / 下架 / 状态流转）
 - [x] `MaskingService` / `EncryptionService` 脱敏与加密
 - [x] `AiService` 网关（分类 / 情绪 / 聚类 / 草稿 / 敏感词 / 标签补全）+ 降级实现 + 审计留痕
-- [x] 审计日志（`AiAuditLog` + 领域服务落库）
+- [ ] 审计日志修复与补全（当前改前值/操作人丢失、超长写入被吞，见 10）
 - [x] 邮件通知（SMTP 不可用自动降级，dev 环境回显验证码）
 - [x] 统计面板接口（分类/情绪/状态聚合 + 处理时效）
-- [ ] 图片上传 MinIO 实连（当前为可选降级桩，配置 `minio.enabled` 后可启用）
-- [ ] 前端学生端 / 管理端（独立仓库）
+- [x] 图片上传 MinIO 实连（`UploadService` 支持 SigV4；前端提交后逐张上传并在详情展示）
+- [x] 前端学生端 / 管理端（同仓 `web/`，Vue 3 + Vite + Element Plus + Pinia）
+- [ ] 后端安全与数据完整性修复（见 [10 后端修改文档](docs/10_后端修改文档.md)）
 
 ### MVP 明确不做
 
@@ -298,6 +311,7 @@ campus-voice/
 | [06 测试计划与用例](docs/06_测试计划与用例.md) | 测试策略、核心用例与通过标准 |
 | [07 部署手册](docs/07_部署手册.md) | 环境依赖、构建启动、内网穿透、排障 |
 | [08 前后端接口对接契约](docs/08_前后端接口对接契约.md) | 响应包/错误码/分页/枚举/图片上传的前端对接约定（前端必读） |
+| [10 后端修改文档](docs/10_后端修改文档.md) | 后端待修复问题、修复方案与验收标准（使项目可上线使用） |
 | [99 技术债与改进方向](docs/99_技术债与改进方向.md) | 已知妥协、升级路径与答辩口径 |
 
 文档索引、阅读顺序，以及「改代码时该同步哪份文档」的对照表见 **[docs/README.md](docs/README.md)**。

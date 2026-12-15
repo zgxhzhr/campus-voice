@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { studentApi } from '@/api'
 import type { Feedback } from '@/api/types'
@@ -13,17 +13,40 @@ const rows = ref<Feedback[]>([])
 const loading = ref(true)
 const error = ref('')
 const flash = ref(route.query.submitted === '1')
+const size = 10
+const page = ref(1)
+const total = ref(0)
+const loadingMore = ref(false)
+const hasMore = computed(() => rows.value.length < total.value)
 
 async function load() {
   loading.value = true
   error.value = ''
   try {
-    const res = await studentApi.mine()
+    const res = await studentApi.mine(1, size)
     rows.value = res.records
+    page.value = 1
+    total.value = res.total
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value || !hasMore.value) return
+  loadingMore.value = true
+  error.value = ''
+  try {
+    const res = await studentApi.mine(page.value + 1, size)
+    rows.value = [...rows.value, ...res.records]
+    page.value += 1
+    total.value = res.total
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '加载更多失败'
+  } finally {
+    loadingMore.value = false
   }
 }
 
@@ -63,6 +86,12 @@ onMounted(load)
         </RouterLink>
       </li>
     </ul>
+
+    <div v-if="!loading && rows.length > 0 && hasMore" class="mine__more">
+      <button class="btn" type="button" :disabled="loadingMore" @click="loadMore">
+        {{ loadingMore ? '加载中…' : '加载更多' }}
+      </button>
+    </div>
   </div>
 </template>
 
@@ -85,6 +114,12 @@ onMounted(load)
 
 .mine__loading {
   margin-top: var(--sp-6);
+}
+
+.mine__more {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--sp-5);
 }
 
 .list {
