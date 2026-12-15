@@ -127,7 +127,7 @@ class FeedbackInteractionServiceTest {
 
     @Test
     void squareMapsUrgeWeightCommentCountAndUrgedByMe() {
-        Feedback f1 = fb(1L, 9L, "PENDING");
+        Feedback f1 = fb(1L, 7L, "PENDING");
         f1.setUrgeCount(5);
         f1.setCommentCount(2);
         Feedback f2 = fb(2L, 9L, "REPLIED");
@@ -150,7 +150,9 @@ class FeedbackInteractionServiceTest {
         assertEquals(5, v1.getUrgeCount());
         assertEquals(2, v1.getCommentCount());
         assertTrue(v1.isUrgedByMe());
+        assertTrue(v1.isMine());
         assertFalse(result.getRecords().get(1).isUrgedByMe());
+        assertFalse(result.getRecords().get(1).isMine());
     }
 
     @Test
@@ -172,6 +174,7 @@ class FeedbackInteractionServiceTest {
         assertEquals("STUDENT", vo.getAuthorRole());
         assertEquals("匿名同学#0007", vo.getAuthorLabel());
         assertEquals("附议，尽快处理", vo.getContent());
+        assertTrue(vo.isMine());
         verify(feedbackMapper).incrementCommentCount(1L);
         verify(riskControlService).record(RiskAction.COMMENT_FEEDBACK, 7L);
     }
@@ -194,6 +197,7 @@ class FeedbackInteractionServiceTest {
         FeedbackCommentVO vo = service.addAdminComment(1L, "已转交后勤部门");
         assertEquals("ADMIN", vo.getAuthorRole());
         assertEquals("管理员", vo.getAuthorLabel());
+        assertTrue(vo.isMine());
         verify(aiGateway).auditManual(AuditAction.COMMENT, 1L, "comment", null, "已转交后勤部门", 1L);
 
         FeedbackComment c = new FeedbackComment();
@@ -241,5 +245,27 @@ class FeedbackInteractionServiceTest {
         IPage<FeedbackCommentVO> result = service.comments(1L, 1, 10);
         assertEquals(1, result.getRecords().size());
         assertEquals("匿名同学#0007", result.getRecords().get(0).getAuthorLabel());
+        assertTrue(result.getRecords().get(0).isMine());
+    }
+
+    @Test
+    void commentsMarkOthersCommentNotMine() {
+        FeedbackComment other = new FeedbackComment();
+        other.setId(2L);
+        other.setFeedbackId(1L);
+        other.setAuthorRole("STUDENT");
+        other.setAuthorId(99L);
+        other.setContent("别人的评论");
+        other.setCreatedAt(LocalDateTime.now());
+        when(feedbackMapper.selectById(1L)).thenReturn(fb(1L, 9L, "PENDING"));
+        when(commentMapper.selectPage(any(Page.class), any())).thenAnswer(inv -> {
+            Page<FeedbackComment> p = inv.getArgument(0);
+            p.setRecords(List.of(other));
+            p.setTotal(1);
+            return p;
+        });
+        IPage<FeedbackCommentVO> result = service.comments(1L, 1, 10);
+        assertFalse(result.getRecords().get(0).isMine());
+        assertEquals("匿名同学#0099", result.getRecords().get(0).getAuthorLabel());
     }
 }

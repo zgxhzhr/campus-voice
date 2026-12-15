@@ -116,6 +116,7 @@ public class FeedbackInteractionService {
             if (vo.getUrgeCount() == null) vo.setUrgeCount(0);
             if (vo.getCommentCount() == null) vo.setCommentCount(0);
             vo.setUrgedByMe(urgedIds.contains(fb.getId()));
+            vo.setMine(Objects.equals(fb.getStudentId(), AuthContext.userId()));
             voList.add(vo);
         }
         out.setRecords(voList);
@@ -293,6 +294,13 @@ public class FeedbackInteractionService {
             vo.setAuthorLabel(String.format("匿名同学#%04d", suffix));
         }
         vo.setContent(c.getContent());
+        Long currentUserId = AuthContext.userId();
+        boolean sameAuthor = currentUserId != null && Objects.equals(c.getAuthorId(), currentUserId);
+        if (AuthContext.isAdmin()) {
+            vo.setMine(sameAuthor && "ADMIN".equals(c.getAuthorRole()));
+        } else {
+            vo.setMine(sameAuthor && "STUDENT".equals(c.getAuthorRole()));
+        }
         vo.setCreatedAt(c.getCreatedAt());
         return vo;
     }

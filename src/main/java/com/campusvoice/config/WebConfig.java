@@ -30,6 +30,8 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns(origins)
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
+                // 让跨域前端能读取 429 的 Retry-After 与 401 的 WWW-Authenticate
+                .exposedHeaders("Retry-After", "WWW-Authenticate")
                 .allowCredentials(true)
                 .maxAge(3600);
     }

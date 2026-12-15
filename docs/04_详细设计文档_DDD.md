@@ -649,6 +649,8 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/student/feedback/{id}/upload` | ✅ | 上传图片到 MinIO（multipart 字段 `file`，先建单后传图） |
 | GET  | `/api/v1/student/tags/suggest` | ✅ | 标签建议（`string[]`） |
 
+> v1.2 响应字段增补：`FeedbackSquareVO` 含 `urgedByMe`（是否已代催）与 `mine`（是否当前学生本人意见）；`FeedbackCommentVO` 含 `mine`（是否当前登录人评论，不暴露作者 ID）；CORS 暴露 `Retry-After` / `WWW-Authenticate` 响应头供前端读取。
+
 ### 5.1.1 公共接口
 
 | 方法 | 路径 | 认证 | 说明 |
