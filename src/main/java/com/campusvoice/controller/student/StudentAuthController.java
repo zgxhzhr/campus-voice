@@ -4,6 +4,7 @@ import com.campusvoice.dto.*;
 import com.campusvoice.entity.Feedback;
 import com.campusvoice.service.AuthService;
 import com.campusvoice.service.FeedbackService;
+import com.campusvoice.util.JwtUtil;
 import com.campusvoice.vo.ApiResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -39,9 +40,9 @@ public class StudentAuthController {
         return ApiResponse.ok(authService.verifyCode(req.getEmail(), req.getCode()));
     }
 
-    /** 刷新 token */
+    /** 刷新 token：仅接受学生域的 refresh token（免 Authorization 头） */
     @PostMapping("/refresh-token")
     public ApiResponse<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest req) {
-        return ApiResponse.ok(authService.refresh(req.getRefreshToken()));
+        return ApiResponse.ok(authService.refresh(req.getRefreshToken(), JwtUtil.TYPE_STUDENT));
     }
 }

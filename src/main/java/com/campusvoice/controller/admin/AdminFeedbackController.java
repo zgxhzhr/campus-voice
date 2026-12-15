@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.campusvoice.dto.*;
 import com.campusvoice.entity.Feedback;
 import com.campusvoice.entity.FeedbackReply;
+import com.campusvoice.interceptor.AuthContext;
 import com.campusvoice.mapper.FeedbackMapper;
 import com.campusvoice.service.FeedbackService;
 import com.campusvoice.service.ai.dto.SimilarFeedback;
@@ -35,6 +36,7 @@ public class AdminFeedbackController {
             @RequestParam(required = false) Integer tagId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String emotion) {
+        AuthContext.requireAdmin();
         IPage<Feedback> result = feedbackMapper.selectPage(new Page<>(page, size),
                 new LambdaQueryWrapper<Feedback>()
                         .eq(tagId != null, Feedback::getTagId, tagId)
@@ -47,11 +49,13 @@ public class AdminFeedbackController {
 
     @GetMapping("/{id}")
     public ApiResponse<FeedbackDetailVO> detail(@PathVariable Long id) {
+        AuthContext.requireAdmin();
         return ApiResponse.ok(feedbackService.detail(id));
     }
 
     @GetMapping("/{id}/replies")
     public ApiResponse<List<FeedbackReply>> replies(@PathVariable Long id) {
+        AuthContext.requireAdmin();
         return ApiResponse.ok(feedbackService.replies(id));
     }
 

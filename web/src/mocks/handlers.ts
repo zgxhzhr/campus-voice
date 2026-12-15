@@ -2,13 +2,13 @@ import { HttpResponse, delay, http as mswHttp } from 'msw'
 import type { Emotion, FeedbackStatus } from '@/api/types'
 import { ADMIN_CREDENTIALS, DRAFTS, feedbackStore, replyStore } from './seed'
 
-/** 后端所有业务错误都是 HTTP 200 + code，这里保持一致 */
+/** 模拟后端契约：HTTP 状态码与 body.code 一致 */
 function ok<T>(data: T) {
   return HttpResponse.json({ code: 0, message: 'ok', data, timestamp: Date.now() })
 }
 
 function bizFail(code: number, message: string) {
-  return HttpResponse.json({ code, message, data: null, timestamp: Date.now() })
+  return HttpResponse.json({ code, message, data: null, timestamp: Date.now() }, { status: code })
 }
 
 function authorized(request: Request, realm: 'student' | 'admin'): boolean {

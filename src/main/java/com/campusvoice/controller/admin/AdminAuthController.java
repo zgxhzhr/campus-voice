@@ -11,6 +11,7 @@ import com.campusvoice.service.AdminService;
 import com.campusvoice.service.AuthService;
 import com.campusvoice.service.FeedbackService;
 import com.campusvoice.service.StatsService;
+import com.campusvoice.util.JwtUtil;
 import com.campusvoice.vo.ApiResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -29,8 +30,9 @@ public class AdminAuthController {
         return ApiResponse.ok(adminService.login(req.getUsername(), req.getPassword()));
     }
 
+    /** 刷新 token：仅接受管理员域的 refresh token（免 Authorization 头） */
     @PostMapping("/refresh-token")
     public ApiResponse<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest req) {
-        return ApiResponse.ok(authService.refresh(req.getRefreshToken()));
+        return ApiResponse.ok(authService.refresh(req.getRefreshToken(), JwtUtil.TYPE_ADMIN));
     }
 }

@@ -165,6 +165,16 @@ cd campus-voice
 默认端口 `8080`，配置文件位于 `src/main/resources/application.yaml`。
 数据库连接、AI API Key、邮件与 MinIO 配置均在配置文件中维护，**不硬编码**。
 
+启动前必须通过环境变量提供敏感配置（`application.yaml` 已移除默认值，缺失会启动失败）：
+
+```bash
+MYSQL_PASSWORD=你的MySQL密码
+JWT_SECRET=至少32字节随机字符串
+MASKING_PEPPER=脱敏固定盐
+ENCRYPTION_MASTER_KEY=Base64编码的32字节AES密钥
+# 可选：CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+```
+
 ```bash
 # 测试
 ./gradlew test

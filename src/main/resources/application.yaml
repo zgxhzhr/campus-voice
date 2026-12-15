@@ -7,7 +7,7 @@ spring:
   datasource:
     url: ${MYSQL_URL:jdbc:mysql://localhost:3306/campus_voice?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
     username: ${MYSQL_USERNAME:root}
-    password: ${MYSQL_PASSWORD:root}
+    password: ${MYSQL_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
   sql:
     init:
@@ -46,24 +46,26 @@ mybatis-plus:
       logic-not-delete-value: 0
 
 # ---- JWT ----
+# 密钥必须通过环境变量提供，缺失时启动失败（避免生产误用开发默认密钥）
 jwt:
-  secret: ${JWT_SECRET:campus-voice-jwt-secret-2026-change-me-in-production}
+  secret: ${JWT_SECRET}
   student-ttl-days: 30
   admin-ttl-hours: 12
   refresh-ttl-days: 7
 
-# ---- 脱敏 / 加密（密钥走环境变量，开发给默认值）----
+# ---- 脱敏 / 加密（密钥必须走环境变量，无默认值）----
 masking:
-  pepper: ${MASKING_PEPPER:campus-voice-pepper-2026}
+  pepper: ${MASKING_PEPPER}
 
 encryption:
-  # Base64 编码的 32 字节 AES 密钥（开发环境默认值，生产必须覆盖）
-  master-key: ${ENCRYPTION_MASTER_KEY:YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=}
+  # Base64 编码的 32 字节 AES 密钥，生产必须显式配置
+  master-key: ${ENCRYPTION_MASTER_KEY}
 
 # ---- 防刷 / 登录安全 ----
 security:
   verify-code-ttl-minutes: 10
   verify-code-cooldown-seconds: 60
+  verify-code-max-attempts: 5
   daily-submit-limit: 5
   login-max-attempts: 5
   lock-minutes: 30
@@ -97,6 +99,10 @@ ai:
     sensitive: |
       你是敏感内容检测助手。检测人身攻击/辱骂、谣言/不实言论、极端/违法内容。
       只输出 JSON：{"hit": true|false, "categories": [], "keywords": []}
+
+# ---- CORS 白名单（逗号分隔）----
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
 
 # ---- MinIO（可选，缺失时图片功能降级）----
 minio:

@@ -49,6 +49,12 @@ function notifyExpired() {
   window.dispatchEvent(new CustomEvent('cv:auth-expired'))
 }
 
+/** 登录/验证码/刷新等认证接口本身不参与自动续期，避免密码错误(401)被当作 token 过期覆盖提示 */
+function isAuthRequest(url?: string): boolean {
+  if (!url) return false
+  return /\/auth\/(login|send-code|verify-code|refresh-token)$/.test(url)
+}
+
 /** 同一 realm 的并发 401 只发一次 refresh */
 const refreshing: Record<Realm, Promise<string> | null> = { student: null, admin: null }
 
@@ -82,11 +88,11 @@ async function refresh(realm: Realm): Promise<string> {
 }
 
 /**
- * 后端用 body.code 表达业务结果，HTTP 状态码不反映业务失败（含 401 也是 200）。
- * 这里按 code 判定成功/失败；HTTP 层错误（断网、网关 5xx）另行处理。
- *
- * 注：业务错误也返回 HTTP 200 是可争议的约定（见 docs/03 问题清单 A2），
- * 前端只消费现状，不代表认可。若后端改为真实状态码，本函数无需改动。
+ * 后端契约：HTTP 状态码与 body.code 一致（错误不再统一返回 HTTP 200）。
+ * 成功/失败同时依据 HTTP 状态与 body.code 判定：
+ * - 认证接口（登录/验证码/刷新）失败不触发自动续期，直接透出服务端 message；
+ * - 业务接口 HTTP 401：有 refreshToken 时静默续期一次并重放；续期失败或重放仍 401 则清 token 并广播过期；
+ * - 400/403/404/405/413/415/429/500/503 优先展示服务端 message。
  */
 async function request<T>(
   client: ReturnType<typeof axios.create>,
@@ -94,47 +100,65 @@ async function request<T>(
   realm: Realm,
   retried = false,
 ): Promise<T> {
+  const authRequest = isAuthRequest(config.url)
   let res
   try {
     res = await client.request<ApiResult<T>>(config)
   } catch (error) {
-    const e = error as { response?: { status?: number }; message?: string }
-    if (e?.response?.status === 401 && !retried && getRefreshToken(realm)) {
-      try {
-        const fresh = await refresh(realm)
-        return await request<T>(
-          client,
-          { ...config, headers: { ...(config.headers ?? {}), Authorization: `Bearer ${fresh}` } },
-          realm,
-          true,
-        )
-      } catch {
-        /* 落到下面统一处理 */
-      }
+    const e = error as {
+      response?: { status?: number; data?: { message?: string } }
+      message?: string
     }
     if (!e?.response) throw new ApiError('没能连上服务器，检查网络后重试。', -1)
-    throw new ApiError(`请求失败（HTTP ${e.response.status ?? 0}）`, e.response.status ?? 0)
+    const status = e.response.status ?? 0
+    const serverMessage = e.response.data?.message
+
+    if (status === 401 && !authRequest) {
+      if (!retried && getRefreshToken(realm)) {
+        let fresh: string | null = null
+        try {
+          fresh = await refresh(realm)
+        } catch {
+          fresh = null
+        }
+        if (fresh) {
+          return request<T>(
+            client,
+            { ...config, headers: { ...(config.headers ?? {}), Authorization: `Bearer ${fresh}` } },
+            realm,
+            true,
+          )
+        }
+      }
+      clearTokens(realm)
+      notifyExpired()
+      throw new ApiError(serverMessage || '登录已过期，请重新登录', 401)
+    }
+    throw new ApiError(serverMessage || `请求失败（HTTP ${status}）`, status)
   }
 
   const body = res.data
   if (!body || typeof body.code !== 'number') return body as unknown as T
   if (body.code === 0) return body.data
 
-  if (body.code === 401 && !retried && getRefreshToken(realm)) {
-    try {
-      const fresh = await refresh(realm)
-      return await request<T>(
-        client,
-        { ...config, headers: { ...(config.headers ?? {}), Authorization: `Bearer ${fresh}` } },
-        realm,
-        true,
-      )
-    } catch {
-      /* 刷新失败，按登录失效处理 */
+  // 兼容 mock/旧后端仍以 HTTP 200 + body.code 表达错误的情况
+  if (body.code === 401 && !authRequest) {
+    if (!retried && getRefreshToken(realm)) {
+      let fresh: string | null = null
+      try {
+        fresh = await refresh(realm)
+      } catch {
+        fresh = null
+      }
+      if (fresh) {
+        return request<T>(
+          client,
+          { ...config, headers: { ...(config.headers ?? {}), Authorization: `Bearer ${fresh}` } },
+          realm,
+          true,
+        )
+      }
     }
-  }
-
-  if (body.code === 401) {
     clearTokens(realm)
     notifyExpired()
   }

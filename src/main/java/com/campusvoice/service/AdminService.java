@@ -13,6 +13,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 
 /**
@@ -39,7 +40,8 @@ public class AdminService {
         // 锁定检查
         if (Boolean.TRUE.equals(admin.getLocked()) && admin.getLockedUntil() != null
                 && admin.getLockedUntil().isAfter(LocalDateTime.now())) {
-            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "账号已锁定，请稍后再试");
+            long retryAfter = Math.max(1, Duration.between(LocalDateTime.now(), admin.getLockedUntil()).getSeconds());
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "账号已锁定，请稍后再试", retryAfter);
         }
         if (Boolean.TRUE.equals(admin.getLocked()) && admin.getLockedUntil() != null
                 && !admin.getLockedUntil().isAfter(LocalDateTime.now())) {

@@ -585,7 +585,7 @@ Controller → Service → AiService.classify()
 |---|---|---|---|
 | POST | `/api/v1/student/auth/send-code` | ❌ | 发送邮箱验证码 |
 | POST | `/api/v1/student/auth/verify-code` | ❌ | 验证后返回匿名 token |
-| POST | `/api/v1/student/auth/refresh-token` | ✅ | 刷新 token |
+| POST | `/api/v1/student/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅学生域） |
 | POST | `/api/v1/student/feedback` | ✅ | 提交意见（含图片 multipart） |
 | GET  | `/api/v1/student/feedback/mine` | ✅ | 我的意见列表 |
 | GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（含回复历史） |
@@ -597,7 +597,7 @@ Controller → Service → AiService.classify()
 | 方法 | 路径 | 认证 | 说明 |
 |---|---|---|---|
 | POST | `/api/v1/admin/auth/login` | ❌ | 管理员登录 |
-| POST | `/api/v1/admin/auth/refresh-token` | ✅ | 刷新 token |
+| POST | `/api/v1/admin/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅管理员域） |
 | GET  | `/api/v1/admin/feedback` | ✅ | 意见列表（支持筛选） |
 | GET  | `/api/v1/admin/feedback/{id}` | ✅ | 意见详情 |
 | PUT  | `/api/v1/admin/feedback/{id}/tag` | ✅ | 修改分类标签（人工确认 AI） |

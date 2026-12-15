@@ -17,6 +17,9 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 邮件服务（F-B5）：验证码发送/校验 + 回复通知。
@@ -36,6 +39,10 @@ public class EmailService {
     @Value("${mail.dev-show-code:true}") private boolean devShowCode;
     @Value("${security.verify-code-ttl-minutes:10}") private int ttlMinutes;
     @Value("${security.verify-code-cooldown-seconds:60}") private int cooldownSeconds;
+    @Value("${security.verify-code-max-attempts:5}") private int maxAttempts;
+
+    /** 同一邮箱验证码连续校验失败次数（内存计数，成功/重发即清零；超限后作废该验证码） */
+    private final Map<String, AtomicInteger> failedAttempts = new ConcurrentHashMap<>();
 
     /** 发送验证码，返回验证码本身（dev 模式前端展示用；生产返回 null） */
     public String sendVerifyCode(String email) {
@@ -47,8 +54,10 @@ public class EmailService {
                 .orderByDesc(EmailCode::getCreatedAt)
                 .last("LIMIT 1"));
         if (recent != null && recent.getCreatedAt().isAfter(LocalDateTime.now().minusSeconds(cooldownSeconds))) {
-            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "发送过于频繁，请 " + cooldownSeconds + " 秒后再试");
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "发送过于频繁，请 " + cooldownSeconds + " 秒后再试", (long) cooldownSeconds);
         }
+        failedAttempts.remove(emailHash);
 
         String code = String.format("%06d", new SecureRandom().nextInt(1_000_000));
         EmailCode row = new EmailCode();
@@ -79,10 +88,19 @@ public class EmailService {
             throw new BizException("验证码已过期，请重新发送");
         }
         if (!hashCode(code).equals(row.getCodeHash())) {
+            int attempts = failedAttempts.computeIfAbsent(emailHash, k -> new AtomicInteger()).incrementAndGet();
+            if (attempts >= maxAttempts) {
+                row.setUsed(true);
+                emailCodeMapper.updateById(row);
+                failedAttempts.remove(emailHash);
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                        "验证码错误次数过多，请重新获取", (long) cooldownSeconds);
+            }
             throw new BizException("验证码错误");
         }
         row.setUsed(true);
         emailCodeMapper.updateById(row);
+        failedAttempts.remove(emailHash);
     }
 
     /** 回复通知（解密邮箱 -> 发信），失败仅告警不影响主流程 */

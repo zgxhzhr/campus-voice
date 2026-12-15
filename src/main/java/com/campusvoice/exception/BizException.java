@@ -6,6 +6,23 @@ import lombok.Getter;
 @Getter
 public class BizException extends RuntimeException {
     private final int code;
-    public BizException(int code, String message) { super(message); this.code = code; }
-    public BizException(String message) { this(400, message); }
+    /** 仅 429 使用：写入 Retry-After 响应头的建议等待秒数（可为 null，默认 60） */
+    private final Long retryAfterSeconds;
+
+    public BizException(int code, String message) {
+        this(code, message, null);
+    }
+
+    public BizException(int code, String message, Long retryAfterSeconds) {
+        super(message);
+        if (!ErrorCode.isValid(code)) {
+            throw new IllegalArgumentException("非法的错误码（必须为 4xx/5xx）: " + code);
+        }
+        this.code = code;
+        this.retryAfterSeconds = retryAfterSeconds;
+    }
+
+    public BizException(String message) {
+        this(ErrorCode.BAD_REQUEST, message, null);
+    }
 }

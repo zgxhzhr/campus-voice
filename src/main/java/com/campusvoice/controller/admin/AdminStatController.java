@@ -1,5 +1,6 @@
 package com.campusvoice.controller.admin;
 
+import com.campusvoice.interceptor.AuthContext;
 import com.campusvoice.service.StatsService;
 import com.campusvoice.vo.ApiResponse;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +19,7 @@ public class AdminStatController {
 
     @GetMapping("/overview")
     public ApiResponse<Map<String, Object>> overview() {
+        AuthContext.requireAdmin();
         return ApiResponse.ok(statsService.overview());
     }
 }

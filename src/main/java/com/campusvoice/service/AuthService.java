@@ -8,6 +8,8 @@ import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
 import com.campusvoice.util.ValidationUtil;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -53,12 +55,25 @@ public class AuthService {
         return new TokenResponse(token, refresh, JwtUtil.TYPE_STUDENT);
     }
 
-    /** 刷新 token：校验 refresh token 后签发新 token */
-    public TokenResponse refresh(String refreshToken) {
-        var claims = jwtUtil.parse(refreshToken);
-        if (!"REFRESH".equals(jwtUtil.type(claims))) throw new BizException(ErrorCode.UNAUTHORIZED, "非 refresh token");
-        Long userId = jwtUtil.userId(claims);
+    /**
+     * 刷新 token：校验 refresh token 后签发新 token。
+     * 学生刷新接口只接受 STUDENT 域，管理员刷新接口只接受 ADMIN 域。
+     */
+    public TokenResponse refresh(String refreshToken, String expectedType) {
+        Claims claims;
+        try {
+            claims = jwtUtil.parse(refreshToken);
+        } catch (JwtException | IllegalArgumentException e) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 无效或已过期");
+        }
+        if (!"REFRESH".equals(jwtUtil.type(claims))) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "非 refresh token");
+        }
         String realType = claims.get("realType", String.class);
+        if (!expectedType.equals(realType)) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 与当前接口域不匹配");
+        }
+        Long userId = jwtUtil.userId(claims);
         String token = jwtUtil.sign(userId, realType, null);
         return new TokenResponse(token, jwtUtil.signRefresh(userId, realType), realType);
     }

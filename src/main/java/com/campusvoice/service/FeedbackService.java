@@ -50,8 +50,8 @@ public class FeedbackService {
     /** 学生提交意见：AI 分类/情绪/敏感词 -> 入库 -> 返回 */
     @Transactional
     public Feedback submit(SubmitFeedbackRequest req) {
+        AuthContext.requireStudent();
         Long studentId = AuthContext.userId();
-        if (!AuthContext.isStudent()) throw new BizException(ErrorCode.FORBIDDEN, "仅学生可提交意见");
         ValidationUtil.requireTitle(req.getTitle());
         ValidationUtil.requireContent(req.getContent());
 
@@ -59,7 +59,11 @@ public class FeedbackService {
         long todayCount = feedbackMapper.selectCount(new LambdaQueryWrapper<Feedback>()
                 .eq(Feedback::getStudentId, studentId)
                 .ge(Feedback::getCreatedAt, java.time.LocalDate.now().atStartOfDay()));
-        if (todayCount >= 5) throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "每日最多提交 5 条意见");
+        if (todayCount >= 5) {
+            long retryAfter = Math.max(1, java.time.Duration.between(java.time.LocalDateTime.now(),
+                    java.time.LocalDate.now().plusDays(1).atStartOfDay()).getSeconds());
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "每日最多提交 5 条意见", retryAfter);
+        }
 
         String content = ValidationUtil.escapeHtml(req.getContent());
         String title = ValidationUtil.escapeHtml(req.getTitle());
@@ -95,6 +99,7 @@ public class FeedbackService {
 
     /** 我的意见列表（凭匿名 token） */
     public IPage<Feedback> mine(int page, int size) {
+        AuthContext.requireStudent();
         return feedbackMapper.selectPage(new Page<>(page, size),
                 new LambdaQueryWrapper<Feedback>()
                         .eq(Feedback::getStudentId, AuthContext.userId())
@@ -107,6 +112,9 @@ public class FeedbackService {
         if (fb == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
         if (AuthContext.isStudent() && !fb.getStudentId().equals(AuthContext.userId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "无权查看他人意见");
+        }
+        if (!AuthContext.isStudent() && !AuthContext.isAdmin()) {
+            throw new BizException(ErrorCode.FORBIDDEN, "无权查看该意见");
         }
         FeedbackDetailVO vo = new FeedbackDetailVO();
         BeanUtils.copyProperties(fb, vo);
@@ -240,9 +248,14 @@ public class FeedbackService {
         Feedback target = getForAdmin(id);
         if (sourceIds == null || sourceIds.isEmpty()) throw new BizException("请选择要合并的意见");
         for (Long sid : sourceIds) {
-            if (sid.equals(id)) continue;
+            if (sid == null) throw new BizException("源意见 ID 不能为空");
+            if (sid.equals(id)) throw new BizException("不能将意见合并到自身");
             Feedback src = feedbackMapper.selectById(sid);
-            if (src == null) continue;
+            if (src == null) throw new BizException(ErrorCode.NOT_FOUND, "源意见不存在: " + sid);
+            if (!FeedbackStatus.PENDING.name().equals(src.getStatus())
+                    && !FeedbackStatus.HANDLING.name().equals(src.getStatus())) {
+                throw new BizException("仅待处理或处理中的意见可以合并，当前状态: " + src.getStatus());
+            }
             src.setMergedFromId(id);
             src.setStatus(FeedbackStatus.MERGED.name());
             feedbackMapper.updateById(src);
@@ -254,10 +267,12 @@ public class FeedbackService {
     @Transactional
     public void reject(Long id, String reason) {
         Feedback fb = getForAdmin(id);
-        stateMachine.assertTransition(fb.getStatus(), FeedbackStatus.REJECTED.name());
+        String old = fb.getStatus();
+        stateMachine.assertTransition(old, FeedbackStatus.REJECTED.name());
         fb.setStatus(FeedbackStatus.REJECTED.name());
         feedbackMapper.updateById(fb);
-        aiGateway.auditManual(AuditAction.REJECT, id, "status", fb.getStatus(), "REJECTED:" + reason, AuthContext.userId());
+        aiGateway.auditManual(AuditAction.REJECT, id, "status", old,
+                reason == null || reason.isBlank() ? "REJECTED" : "REJECTED:" + reason, AuthContext.userId());
     }
 
     /** 删除图片记录（MinIO 不可用时仅删 DB 记录） */
