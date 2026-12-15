@@ -143,7 +143,7 @@ onUnmounted(() => window.clearInterval(timer))
 </script>
 
 <template>
-  <div class="enter">
+  <div class="enter bind">
     <RouterLink to="/" class="back">返回意见箱</RouterLink>
 
     <h1 class="display bind__title">身份绑定</h1>
@@ -241,6 +241,10 @@ onUnmounted(() => window.clearInterval(timer))
   font-size: var(--fs-sm);
 }
 
+.bind {
+  width: 100%;
+}
+
 .bind__title {
   margin-top: var(--sp-4);
 }
@@ -294,5 +298,34 @@ onUnmounted(() => window.clearInterval(timer))
   margin-top: var(--sp-3);
   font-size: var(--fs-xs);
   text-align: center;
+}
+
+@media (min-width: 720px) {
+  .bind {
+    max-width: 480px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .bind__phone-row {
+    flex-wrap: wrap;
+  }
+
+  .bind__phone-row .btn {
+    flex: 1 1 auto;
+  }
+}
+
+@media (max-width: 360px) {
+  .bind__phone-row {
+    flex-direction: column;
+  }
+
+  .bind__code {
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
 }
 </style>

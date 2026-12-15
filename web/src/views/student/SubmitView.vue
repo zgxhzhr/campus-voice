@@ -188,7 +188,7 @@ async function submit() {
 </script>
 
 <template>
-  <div class="enter">
+  <div class="enter submit-view">
     <h1 class="display">意见箱</h1>
     <p class="lede submit__lede">30 秒说清楚，留下邮箱就能收到回音。不会记录你的姓名和学号。</p>
 
@@ -424,5 +424,31 @@ async function submit() {
 .submit__foot {
   margin-top: var(--sp-2);
   text-align: center;
+}
+
+@media (min-width: 1024px) {
+  .submit-view {
+    max-width: 560px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .verify-row {
+    flex-wrap: wrap;
+  }
+
+  .verify-row .input {
+    flex: 1 1 160px;
+  }
+
+  .verify-row .btn {
+    flex-shrink: 0;
+  }
+
+  .picked__row {
+    flex-wrap: wrap;
+  }
 }
 </style>

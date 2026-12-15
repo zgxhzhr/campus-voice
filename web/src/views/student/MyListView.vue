@@ -162,4 +162,15 @@ onMounted(load)
   font-size: var(--fs-xs);
   color: var(--ink-faint);
 }
+
+@media (max-width: 480px) {
+  .mine__head {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .list__title {
+    overflow-wrap: anywhere;
+  }
+}
 </style>

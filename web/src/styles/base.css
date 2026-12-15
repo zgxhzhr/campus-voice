@@ -10,12 +10,38 @@ html {
 
 body {
   margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: hidden;
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   line-height: 1.75;
   -webkit-font-smoothing: antialiased;
+}
+
+img {
+  max-width: 100%;
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+.btn,
+a {
+  touch-action: manipulation;
+}
+
+p,
+li {
+  overflow-wrap: break-word;
 }
 
 h1,
@@ -266,5 +292,26 @@ select {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* 移动端基础适配：避免 iOS 输入聚焦缩放，压缩标题层级与表单留白 */
+@media (max-width: 640px) {
+  .display {
+    font-size: 28px;
+  }
+
+  .title {
+    font-size: 20px;
+  }
+
+  .input,
+  .textarea,
+  select {
+    font-size: 16px;
+  }
+
+  .textarea {
+    min-height: 120px;
   }
 }

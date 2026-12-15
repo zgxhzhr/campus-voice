@@ -32,4 +32,11 @@ defineProps<{ label: string }>()
 .fr__value {
   min-width: 0;
 }
+
+@media (max-width: 480px) {
+  .fr {
+    grid-template-columns: 72px 1fr;
+    gap: var(--sp-2);
+  }
+}
 </style>

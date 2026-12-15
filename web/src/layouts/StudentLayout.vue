@@ -29,24 +29,25 @@ watch(
   <div class="shell">
     <header class="bar">
       <RouterLink to="/" class="bar__brand">校园意见反馈</RouterLink>
-      <span class="spacer" />
-      <RouterLink to="/square" class="bar__link">意见广场</RouterLink>
-      <RouterLink v-if="!onSubmit" to="/" class="bar__link">提一条</RouterLink>
-      <RouterLink v-if="auth.studentReady" to="/mine" class="bar__link">我的意见</RouterLink>
-      <RouterLink
-        v-if="showBindLink"
-        :to="{ name: 'student-bind', query: { redirect: route.fullPath } }"
-        class="bar__link bar__bind"
-      >
-        完成身份绑定
-      </RouterLink>
-      <span
-        v-else-if="auth.identityBound && auth.identity?.displayCode"
-        class="bar__code num"
-        :title="'匿名展示码'"
-      >
-        {{ auth.identity.displayCode }}
-      </span>
+      <nav class="bar__nav" aria-label="主导航">
+        <RouterLink to="/square" class="bar__link">意见广场</RouterLink>
+        <RouterLink v-if="!onSubmit" to="/" class="bar__link">提一条</RouterLink>
+        <RouterLink v-if="auth.studentReady" to="/mine" class="bar__link">我的意见</RouterLink>
+        <RouterLink
+          v-if="showBindLink"
+          :to="{ name: 'student-bind', query: { redirect: route.fullPath } }"
+          class="bar__link bar__bind"
+        >
+          完成身份绑定
+        </RouterLink>
+        <span
+          v-else-if="auth.identityBound && auth.identity?.displayCode"
+          class="bar__code num"
+          :title="'匿名展示码'"
+        >
+          {{ auth.identity.displayCode }}
+        </span>
+      </nav>
     </header>
 
     <main class="main">
@@ -57,6 +58,7 @@ watch(
 
 <style scoped>
 .shell {
+  --shell-max: 560px;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -64,14 +66,23 @@ watch(
 
 .bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-3);
-  max-width: 560px;
+  gap: var(--sp-4);
+  max-width: var(--shell-max);
   width: 100%;
   margin: 0 auto;
   padding: var(--sp-4) var(--sp-4);
   border-bottom: 1px solid var(--rule);
+}
+
+.bar__nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--sp-2) var(--sp-3);
+  margin-left: auto;
+  min-width: 0;
 }
 
 .bar__brand {
@@ -99,14 +110,47 @@ watch(
 .main {
   flex: 1;
   width: 100%;
-  max-width: 560px;
+  max-width: var(--shell-max);
   margin: 0 auto;
   padding: var(--sp-7) var(--sp-4) var(--sp-8);
 }
 
-@media (max-width: 480px) {
+@media (min-width: 1024px) {
+  .shell {
+    --shell-max: 760px;
+  }
+
+  .bar {
+    padding: var(--sp-4) var(--sp-5);
+  }
+
   .main {
-    padding-top: var(--sp-6);
+    padding: var(--sp-7) var(--sp-5) var(--sp-8);
+  }
+}
+
+@media (max-width: 640px) {
+  .bar {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+  }
+
+  .bar__brand {
+    font-size: 16px;
+  }
+
+  .bar__nav {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+    gap: var(--sp-2) var(--sp-4);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--rule);
+  }
+
+  .main {
+    padding: var(--sp-5) var(--sp-4) calc(var(--sp-8) + env(safe-area-inset-bottom));
   }
 }
 </style>

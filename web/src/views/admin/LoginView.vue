@@ -111,4 +111,14 @@ async function submit() {
   margin-top: var(--sp-5);
   font-size: var(--fs-sm);
 }
+
+@media (max-width: 480px) {
+  .login {
+    padding: var(--sp-4);
+  }
+
+  .login__box {
+    max-width: 100%;
+  }
+}
 </style>

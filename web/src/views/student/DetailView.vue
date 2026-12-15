@@ -341,6 +341,7 @@ onMounted(load)
 .detail__content {
   padding: var(--sp-4) 0;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .detail__hint {
@@ -419,5 +420,30 @@ onMounted(load)
 .thread__body {
   margin-top: var(--sp-1);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 1024px) {
+  .detail__content {
+    font-size: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .detail__state {
+    gap: var(--sp-2);
+  }
+
+  .detail__interact {
+    flex-wrap: wrap;
+  }
+
+  .img-grid {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  }
+
+  .thread__who {
+    flex-wrap: wrap;
+  }
 }
 </style>

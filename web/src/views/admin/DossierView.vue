@@ -255,6 +255,7 @@ onMounted(() => {
 
 <template>
   <div class="dossier-wrap">
+    <RouterLink to="/admin" class="dossier__back">← 返回队列</RouterLink>
     <p v-if="loading" class="dossier__hint">正在打开卷宗…</p>
     <InlineNotice v-else-if="error" tone="error">{{ error }}</InlineNotice>
 
@@ -456,14 +457,14 @@ onMounted(() => {
             <p v-if="detail.status === 'REPLIED'" class="lede">
               这条已经回复过了。如果学生补充信息，会重新回到处理中。
             </p>
-            <p v-if="detail.status === 'REPLIED'" class="reply__hint">
+            <div v-if="detail.status === 'REPLIED'" class="reply__actions reply__hint">
               <button class="btn" type="button" :disabled="busy" @click="archive">
                 确认解决并关闭
               </button>
               <button class="btn" type="button" :disabled="busy" @click="reopenHandling">
                 重新处理（回到处理中）
               </button>
-            </p>
+            </div>
             <button
               v-if="detail.status === 'PUBLICITY'"
               class="btn"
@@ -546,7 +547,15 @@ onMounted(() => {
 <style scoped>
 .dossier-wrap {
   padding: var(--sp-5) var(--sp-6) var(--sp-8);
-  max-width: 760px;
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.dossier__back {
+  display: none;
+  margin-bottom: var(--sp-3);
+  font-size: var(--fs-sm);
 }
 
 .dossier__hint {
@@ -571,6 +580,7 @@ onMounted(() => {
 
 .dossier__state {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
   margin-top: var(--sp-3);
@@ -583,6 +593,7 @@ onMounted(() => {
 .dossier__content p {
   white-space: pre-wrap;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .publicity {
@@ -701,6 +712,7 @@ section {
 .thread__body {
   margin-top: var(--sp-1);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .reply__field {
@@ -738,5 +750,53 @@ section {
 .dossier__done {
   padding: var(--sp-4) 0;
   color: var(--ink-soft);
+}
+
+@media (min-width: 1440px) {
+  .dossier-wrap {
+    padding-left: var(--sp-7);
+    padding-right: var(--sp-7);
+  }
+}
+
+@media (max-width: 767px) {
+  .dossier-wrap {
+    padding: var(--sp-4) var(--sp-4) calc(var(--sp-8) + env(safe-area-inset-bottom));
+  }
+
+  .dossier__back {
+    display: inline-block;
+  }
+
+  .dossier__edit {
+    flex-wrap: wrap;
+  }
+
+  .mini-select {
+    margin-left: 0;
+  }
+
+  .similar__label {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .thread__who {
+    flex-wrap: wrap;
+  }
+
+  .reply__actions .btn {
+    flex: 1 1 140px;
+  }
+
+  .publicity {
+    padding: var(--sp-3);
+  }
+}
+
+@media (max-width: 480px) {
+  .img-grid {
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  }
 }
 </style>

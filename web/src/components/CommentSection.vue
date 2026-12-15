@@ -177,7 +177,7 @@ onMounted(() => void load(1))
         />
         <span class="counter num">{{ content.length }} / 500</span>
       </label>
-      <button class="btn btn-primary" type="button" :disabled="submitting" @click="submitComment">
+      <button class="btn btn-primary comments__submit" type="button" :disabled="submitting" @click="submitComment">
         {{ submitting ? '发送中…' : '发表评论' }}
       </button>
     </template>
@@ -270,5 +270,25 @@ onMounted(() => void load(1))
 .comments__readonly {
   margin-top: var(--sp-3);
   font-size: var(--fs-sm);
+}
+
+.comment__body {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .comment__meta {
+    flex-wrap: wrap;
+    row-gap: var(--sp-1);
+  }
+
+  .comments__pager {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .comments__submit {
+    width: 100%;
+  }
 }
 </style>

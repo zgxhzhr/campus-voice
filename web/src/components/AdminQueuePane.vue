@@ -269,6 +269,16 @@ onUnmounted(() => window.removeEventListener('cv:feedback-changed', onExternalCh
   border-top: 1px solid var(--rule);
 }
 
+:deep(.el-select) {
+  width: 100%;
+}
+
+@media (max-width: 767px) {
+  .queue__stats {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 719px) {
   .queue {
     border-right: 0;

@@ -332,4 +332,33 @@ onMounted(() => {
   gap: var(--sp-3);
   padding: var(--sp-4) 0;
 }
+
+@media (min-width: 1024px) {
+  .square-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--sp-5);
+  }
+}
+
+@media (max-width: 480px) {
+  .sqcard__foot {
+    flex-wrap: wrap;
+  }
+
+  .sqcard__foot .btn {
+    margin-left: 0;
+  }
+
+  .square__pager {
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+}
+
+@media (max-width: 360px) {
+  .square__selects {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
