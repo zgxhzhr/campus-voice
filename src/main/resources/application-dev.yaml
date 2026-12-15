@@ -1,0 +1,9 @@
+# 本地开发/答辩配置（仅当显式激活 dev profile 时加载：SPRING_PROFILES_ACTIVE=dev）
+# 注意：本文件仅用于本地环境，切勿在生产启用 dev profile。
+# 无 SMTP 时回显验证码仍要求同时显式设置 MAIL_DEV_SHOW_CODE=true（默认 false），避免误开。
+mail:
+  dev-show-code: ${MAIL_DEV_SHOW_CODE:false}
+
+logging:
+  level:
+    com.campusvoice: DEBUG

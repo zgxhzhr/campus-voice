@@ -6,6 +6,8 @@ import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.service.AdminService;
 import com.campusvoice.service.EmailService;
 import com.campusvoice.service.MaskingService;
+import com.campusvoice.entity.AuthSession;
+import com.campusvoice.mapper.AuthSessionMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +33,7 @@ class AuthPersistenceIntegrationTest {
     @Autowired private AdminService adminService;
     @Autowired private EmailService emailService;
     @Autowired private MaskingService maskingService;
+    @Autowired private AuthSessionMapper authSessionMapper;
 
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
 
@@ -56,8 +59,19 @@ class AuthPersistenceIntegrationTest {
                 "expires_at TIMESTAMP NOT NULL, " +
                 "used TINYINT DEFAULT 0, " +
                 "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+        jdbc.execute("CREATE TABLE IF NOT EXISTS auth_session (" +
+                "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
+                "session_id VARCHAR(64) NOT NULL UNIQUE, " +
+                "user_id BIGINT NOT NULL, " +
+                "user_type VARCHAR(16) NOT NULL, " +
+                "token_version INT DEFAULT 0, " +
+                "expires_at TIMESTAMP NOT NULL, " +
+                "revoked TINYINT DEFAULT 0, " +
+                "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, " +
+                "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
         jdbc.update("DELETE FROM admin_user");
         jdbc.update("DELETE FROM email_code");
+        jdbc.update("DELETE FROM auth_session");
     }
 
     @Test
@@ -138,5 +152,25 @@ class AuthPersistenceIntegrationTest {
         // 一次性：再次使用同一验证码失败
         BizException again = assertThrows(BizException.class, () -> emailService.verifyCode(email, "654321"));
         assertEquals(ErrorCode.BAD_REQUEST, again.getCode());
+    }
+
+    @Test
+    void sessionTokenVersionRotatesAtomicallyPerSession() {
+        AuthSession s = new AuthSession();
+        s.setSessionId("sid-1");
+        s.setUserId(7L);
+        s.setUserType("STUDENT");
+        s.setTokenVersion(0);
+        s.setExpiresAt(LocalDateTime.now().plusDays(7));
+        s.setRevoked(false);
+        authSessionMapper.insert(s);
+
+        assertEquals(1, authSessionMapper.rotate("sid-1", 0));
+        // 旧版本再次轮转失败（同会话旧 refresh 复用即失效）
+        assertEquals(0, authSessionMapper.rotate("sid-1", 0));
+        assertEquals(1, authSessionMapper.rotate("sid-1", 1));
+        assertEquals(1, authSessionMapper.revoke("sid-1"));
+        // 已吊销会话不可再轮转
+        assertEquals(0, authSessionMapper.rotate("sid-1", 2));
     }
 }

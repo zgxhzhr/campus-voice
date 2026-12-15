@@ -161,7 +161,7 @@ CREATE TABLE student_user (
     id              BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '自增主键',
     anonymous_id    VARCHAR(128) NOT NULL UNIQUE COMMENT 'SHA-256(student_id + per-user salt) 哈希；v1=MD5, v2=SHA-256',
     nickname_hash   VARCHAR(128) NOT NULL COMMENT 'SHA-256(昵称 + per-user salt) 哈希；展示时一律"同学A"',
-    email_hash      VARCHAR(128) NOT NULL COMMENT 'SHA-256(email + pepper)，仅用于查找/查重',
+    email_hash      VARCHAR(128) NULL COMMENT 'SHA-256(email + pepper)，仅用于查找/查重（唯一索引允许 NULL）',
     email_cipher    VARCHAR(512) NOT NULL COMMENT 'AES-256-GCM 加密后的邮箱（Base64），发邮件时解密',
     email_iv        VARCHAR(64)  NOT NULL COMMENT 'AES-GCM 的 12 字节 IV，Base64 存',
     algo_version    VARCHAR(16)  NOT NULL DEFAULT 'v2' COMMENT 'v1=MD5+salt, v2=SHA-256+per-user-salt, aes_v2=AES-256-GCM',
@@ -277,6 +277,22 @@ CREATE TABLE email_code (
     INDEX idx_email_hash_2 (email_hash),
     INDEX idx_expires_at (expires_at)
 ) COMMENT '邮箱验证码';
+
+-- ============ 登录会话（refresh token 轮转单位：每个登录会话独立版本，支持多设备/多标签页并行） ============
+CREATE TABLE auth_session (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    session_id      VARCHAR(64)  NOT NULL COMMENT '会话 ID（refresh token sid claim）',
+    user_id         BIGINT       NOT NULL,
+    user_type       VARCHAR(16)  NOT NULL COMMENT 'STUDENT / ADMIN',
+    token_version   INT          NOT NULL DEFAULT 0 COMMENT '该会话当前 refresh token 版本',
+    expires_at      DATETIME     NOT NULL,
+    revoked         TINYINT(1)   NOT NULL DEFAULT 0,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_session_id (session_id),
+    INDEX idx_auth_session_user (user_id, user_type),
+    INDEX idx_auth_session_expires (expires_at)
+) COMMENT '登录会话';
 
 -- ============ 初始化数据（data.sql 仅预置分类标签；管理员由 AdminInitializer 按环境变量创建，不再内置弱口令） ============
 INSERT INTO feedback_tag (id, name, color) VALUES
@@ -601,9 +617,11 @@ Controller → Service → AiService.classify()
 |---|---|
 | 管理员登录防爆破 | `@Transactional(noRollbackFor = BizException.class)`；失败计数/锁定由原子 SQL（`incrementFailedAttempts`）落库，成功或锁定到期由 `resetLoginFailures` 清零；达 5 次返回 429 + `Retry-After` |
 | 验证码 | 存储 `HMAC-SHA256(pepper, code)`；`attempts` 持久化并由条件 SQL 原子自增，达 5 次置 `used=1`（独立事务 + noRollbackFor，抛异常不回滚作废）；校验使用常量时间比较；默认值 `MAIL_DEV_SHOW_CODE=false`，仅 dev profile 显式开启才回显 `devCode` |
-| refresh token | 携带 `ver` claim 对应 `token_version`；刷新时校验账号存在/管理员未锁定，且原子轮转版本（旧 refresh 立即失效），跨域拒绝 |
-| 图片 | 魔数校验仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG），单张 ≤5MB、每单最多 5 张、累计 ≤25MB；私有 bucket 下详情返回 SigV4 预签名 GET URL（默认 300 秒）；DB 写入失败补偿删除对象 |
-| AI 网关 | 健康状态 TTL 缓存 + 失败退避，单次调用只解析一次 provider；LLM 输出 clamp 到 0~1 并做分类/情绪白名单；`/actuator/ai-health` 需管理员 token 且只读缓存 |
+| refresh token | 携带 `sid`（登录会话）+ `ver`（该会话版本）claim；登录时在 `auth_session` 创建独立会话，刷新仅原子轮转当前会话版本（同一会话旧 refresh 立即失效；同账号多设备/多标签页互不影响），校验账号存在/管理员未锁定/域匹配；旧版无 `sid` token 兼容用户级 `token_version` 轮转（旧库需先执行 `sql/migration_v1.1.sql`） |
+| Access token 吊销兜底 | 拦截器对管理员 token 额外校验账号存在且未锁定（旧弱口令停用、异常锁定、删除账号后立即 401，不必等 access token 12 小时过期） |
+| 登录计数 SQL 方言 | `AdminUserMapper.incrementFailedAttempts` / `EmailCodeMapper.incrementAttempts` 将 CASE 判断写在自增列赋值之前，兼容 MySQL 单表 UPDATE 从左到右求值语义与 H2 标准语义，恰好第 5 次触发锁定/作废 |
+| 图片 | 魔数 + 可解码校验（PNG/JPEG/GIF 用 ImageIO，WebP 校验 RIFF 长度）仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG）；单张 ≤5MB、每单最多 5 张、累计 ≤25MB，落库前事务内对意见行 `FOR UPDATE` 复核并插入；私有 bucket 下详情返回按 `MINIO_PUBLIC_URL`（未配置回退 `MINIO_ENDPOINT`）Host 签名的 SigV4 预签名 GET URL（默认 300 秒）；DB 写入失败补偿删除对象；上传接口返回 `ImageVO` 不泄露 `minioPath` |
+| AI 网关 | 健康状态 TTL 缓存 + 失败退避，单次调用只解析一次 provider；LLM 输出 clamp 到 0~1 并做分类/情绪白名单；提交链路分类/情绪/敏感词并行调用（单项失败降级不阻塞其他字段），AI 回填仅 `LambdaUpdateWrapper` 更新 AI 字段避免覆盖管理员并发状态；`/actuator/ai-health` 需管理员 token 且只读缓存 |
 | 初始管理员 | `AdminInitializer` 仅在 `admin_user` 为空时按 `ADMIN_INIT_PASSWORD(_HASH)` 创建，未配置则跳过并告警，不再内置 `admin/admin123` |
 
 ---

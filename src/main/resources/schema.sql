@@ -122,3 +122,19 @@ CREATE TABLE IF NOT EXISTS email_code (
     INDEX idx_email_hash_2 (email_hash),
     INDEX idx_expires_at (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='邮箱验证码';
+
+-- 登录会话（refresh token 轮转单位：每个会话独立版本，支持同账号多设备/多标签页并行，互不踢下线）
+CREATE TABLE IF NOT EXISTS auth_session (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    session_id      VARCHAR(64)  NOT NULL COMMENT '会话 ID（refresh token sid claim）',
+    user_id         BIGINT       NOT NULL,
+    user_type       VARCHAR(16)  NOT NULL COMMENT 'STUDENT / ADMIN',
+    token_version   INT          NOT NULL DEFAULT 0 COMMENT '该会话当前 refresh token 版本',
+    expires_at      DATETIME     NOT NULL COMMENT '会话过期时间（与 refresh token 有效期一致）',
+    revoked         TINYINT(1)   NOT NULL DEFAULT 0,
+    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_session_id (session_id),
+    INDEX idx_auth_session_user (user_id, user_type),
+    INDEX idx_auth_session_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='登录会话（多会话 refresh token 轮转）';

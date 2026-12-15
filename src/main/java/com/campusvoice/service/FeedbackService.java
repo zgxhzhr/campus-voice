@@ -1,6 +1,7 @@
 package com.campusvoice.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.campusvoice.constant.*;
@@ -29,6 +30,10 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -51,6 +56,13 @@ import java.util.stream.Stream;
 public class FeedbackService {
 
     private static final int MAX_FLAGGED_LEN = 255;
+
+    /** AI 调用专用线程池：分类/情绪/敏感词并行执行，最坏耗时从 3×超时降为 1×超时 */
+    private static final ExecutorService AI_EXECUTOR = Executors.newFixedThreadPool(3, r -> {
+        Thread t = new Thread(r, "ai-call");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final FeedbackMapper feedbackMapper;
     private final FeedbackReplyMapper replyMapper;
@@ -113,29 +125,53 @@ public class FeedbackService {
         // 事务外 AI 链路（失败自动降级，审计带真实 feedbackId）
         Long feedbackId = fb.getId();
         try {
-            ClassificationResult cls = null;
-            if (explicitTagId == null) {
-                cls = aiGateway.classify(title + " " + content, feedbackId);
-            }
-            EmotionResult emo = aiGateway.analyzeEmotion(content, feedbackId);
-            List<String> sensitive = aiGateway.detectSensitive(content, feedbackId);
+            // 并行调用三个 AI 动作，单项失败/超时不影响其他字段回填
+            CompletableFuture<ClassificationResult> clsFuture = explicitTagId == null
+                    ? CompletableFuture.supplyAsync(
+                            () -> aiGateway.classify(title + " " + content, feedbackId), AI_EXECUTOR)
+                    : CompletableFuture.completedFuture(null);
+            CompletableFuture<EmotionResult> emoFuture = CompletableFuture.supplyAsync(
+                    () -> aiGateway.analyzeEmotion(content, feedbackId), AI_EXECUTOR);
+            CompletableFuture<List<String>> sensitiveFuture = CompletableFuture.supplyAsync(
+                    () -> aiGateway.detectSensitive(content, feedbackId), AI_EXECUTOR);
 
+            ClassificationResult cls = awaitAi(clsFuture, null, "classify", feedbackId);
+            EmotionResult emo = awaitAi(emoFuture, null, "emotion", feedbackId);
+            List<String> sensitive = awaitAi(sensitiveFuture, List.of(), "sensitive", feedbackId);
+
+            LambdaUpdateWrapper<Feedback> patch = new LambdaUpdateWrapper<Feedback>()
+                    .eq(Feedback::getId, feedbackId);
+            boolean hasPatch = false;
             if (cls != null) {
                 String category = cls.category();
+                Integer newTagId;
                 if ("UNCERTAIN".equals(category) || !isAllowedCategory(category)) {
-                    fb.setTagId(null); // 待人工确认
+                    newTagId = null; // 待人工确认
                 } else {
-                    fb.setTagId(TagConstant.idByName(category));
+                    newTagId = TagConstant.idByName(category);
                 }
-                fb.setAiConfidence(clampDecimal(cls.confidence()));
+                BigDecimal confidence = clampDecimal(cls.confidence());
+                fb.setTagId(newTagId);
+                fb.setAiConfidence(confidence);
+                patch.set(Feedback::getTagId, newTagId).set(Feedback::getAiConfidence, confidence);
+                hasPatch = true;
             }
             if (emo != null) {
-                fb.setEmotion(normalizePolarity(emo.polarity()));
-                fb.setEmotionScore(clampDecimal(emo.intensity()));
+                String emotion = normalizePolarity(emo.polarity());
+                BigDecimal score = clampDecimal(emo.intensity());
+                fb.setEmotion(emotion);
+                fb.setEmotionScore(score);
+                patch.set(Feedback::getEmotion, emotion).set(Feedback::getEmotionScore, score);
+                hasPatch = true;
             }
             String flagged = joinFlagged(sensitive);
-            if (flagged != null) fb.setAiFlagged(flagged);
-            feedbackMapper.updateById(fb);
+            if (flagged != null) {
+                fb.setAiFlagged(flagged);
+                patch.set(Feedback::getAiFlagged, flagged);
+                hasPatch = true;
+            }
+            // 仅回填 AI 相关字段，绝不回写 status/title/content 等，避免覆盖管理员在 AI 调用窗口内的并发操作
+            if (hasPatch) feedbackMapper.update(null, patch);
         } catch (Exception e) {
             // AI 字段回填失败不否定已成功落库的意见，记录 ERROR 便于排查
             log.error("意见已提交但 AI 字段回填失败 id={}", feedbackId, e);
@@ -390,6 +426,17 @@ public class FeedbackService {
         row.setReplyType(type);
         row.setAiDraftRef(ref);
         replyMapper.insert(row);
+    }
+
+    /** 等待并行 AI 结果；异常/超时安全降级为 fallback，避免拖垮提交响应 */
+    private <T> T awaitAi(CompletableFuture<T> future, T fallback, String action, Long feedbackId) {
+        try {
+            T value = future.get(12, TimeUnit.SECONDS);
+            return value != null ? value : fallback;
+        } catch (Exception e) {
+            log.warn("AI {} 调用失败或超时，已降级 feedbackId={}: {}", action, feedbackId, e.getMessage());
+            return fallback;
+        }
     }
 
     private static boolean isAllowedCategory(String category) {

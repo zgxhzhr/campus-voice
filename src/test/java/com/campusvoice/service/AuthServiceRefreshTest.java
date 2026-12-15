@@ -2,10 +2,12 @@ package com.campusvoice.service;
 
 import com.campusvoice.dto.TokenResponse;
 import com.campusvoice.entity.AdminUser;
+import com.campusvoice.entity.AuthSession;
 import com.campusvoice.entity.StudentUser;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.mapper.AdminUserMapper;
+import com.campusvoice.mapper.AuthSessionMapper;
 import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
 import io.jsonwebtoken.Claims;
@@ -29,6 +31,7 @@ class AuthServiceRefreshTest {
 
     @Mock private StudentUserMapper studentMapper;
     @Mock private AdminUserMapper adminMapper;
+    @Mock private AuthSessionMapper authSessionMapper;
     @Mock private EmailService emailService;
     @Mock private MaskingService maskingService;
     @Mock private EncryptionService encryptionService;
@@ -43,7 +46,80 @@ class AuthServiceRefreshTest {
         ReflectionTestUtils.setField(jwtUtil, "studentTtlDays", 30L);
         ReflectionTestUtils.setField(jwtUtil, "adminTtlHours", 12L);
         ReflectionTestUtils.setField(jwtUtil, "refreshTtlDays", 7L);
-        authService = new AuthService(studentMapper, adminMapper, emailService, maskingService, encryptionService, jwtUtil);
+        authService = new AuthService(studentMapper, adminMapper, authSessionMapper, emailService,
+                maskingService, encryptionService, jwtUtil);
+    }
+
+    private static AuthSession session(String sid, Long userId, String type, int version, LocalDateTime expiresAt) {
+        AuthSession s = new AuthSession();
+        s.setSessionId(sid);
+        s.setUserId(userId);
+        s.setUserType(type);
+        s.setTokenVersion(version);
+        s.setExpiresAt(expiresAt);
+        s.setRevoked(false);
+        return s;
+    }
+
+    @Test
+    void multiDeviceSessionsRotateIndependentlyWithoutKickingEachOther() {
+        LocalDateTime future = LocalDateTime.now().plusDays(5);
+        when(authSessionMapper.selectBySessionId("deviceA"))
+                .thenReturn(session("deviceA", 7L, JwtUtil.TYPE_STUDENT, 0, future));
+        when(authSessionMapper.selectBySessionId("deviceB"))
+                .thenReturn(session("deviceB", 7L, JwtUtil.TYPE_STUDENT, 0, future));
+        StudentUser user = new StudentUser();
+        user.setId(7L);
+        when(studentMapper.selectById(7L)).thenReturn(user);
+        when(authSessionMapper.rotate("deviceA", 0)).thenReturn(1);
+        when(authSessionMapper.rotate("deviceB", 0)).thenReturn(1);
+
+        String refreshA = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT, 0, "deviceA");
+        String refreshB = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT, 0, "deviceB");
+
+        TokenResponse respA = authService.refresh(refreshA, JwtUtil.TYPE_STUDENT);
+        // 设备 A 刷新不影响设备 B（各自独立会话版本，不共享用户级版本）
+        TokenResponse respB = authService.refresh(refreshB, JwtUtil.TYPE_STUDENT);
+        assertNotNull(respA.getRefreshToken());
+        assertNotNull(respB.getRefreshToken());
+        Claims newA = jwtUtil.parse(respA.getRefreshToken());
+        assertEquals("deviceA", jwtUtil.sessionId(newA));
+        assertEquals(1, jwtUtil.tokenVersion(newA));
+        Claims newB = jwtUtil.parse(respB.getRefreshToken());
+        assertEquals("deviceB", jwtUtil.sessionId(newB));
+        assertEquals(1, jwtUtil.tokenVersion(newB));
+        verify(studentMapper, never()).rotateTokenVersion(any(), anyInt());
+    }
+
+    @Test
+    void sessionRefreshRejectsReusedOldTokenAndRevokedSession() {
+        LocalDateTime future = LocalDateTime.now().plusDays(5);
+        when(authSessionMapper.selectBySessionId("s1"))
+                .thenReturn(session("s1", 7L, JwtUtil.TYPE_STUDENT, 0, future));
+        StudentUser user = new StudentUser();
+        user.setId(7L);
+        when(studentMapper.selectById(7L)).thenReturn(user);
+        when(authSessionMapper.rotate("s1", 0)).thenReturn(1);
+        String token = jwtUtil.signRefresh(7L, JwtUtil.TYPE_STUDENT, 0, "s1");
+
+        TokenResponse resp = authService.refresh(token, JwtUtil.TYPE_STUDENT);
+        Claims newClaims = jwtUtil.parse(resp.getRefreshToken());
+        assertEquals(1, jwtUtil.tokenVersion(newClaims));
+
+        // 旧 token（ver=0）复用：会话版本已为 1，直接拒绝
+        when(authSessionMapper.selectBySessionId("s1"))
+                .thenReturn(session("s1", 7L, JwtUtil.TYPE_STUDENT, 1, future));
+        BizException reused = assertThrows(BizException.class,
+                () -> authService.refresh(token, JwtUtil.TYPE_STUDENT));
+        assertEquals(ErrorCode.UNAUTHORIZED, reused.getCode());
+
+        // 已吊销会话：新 token 也失效
+        AuthSession revoked = session("s1", 7L, JwtUtil.TYPE_STUDENT, 1, future);
+        revoked.setRevoked(true);
+        when(authSessionMapper.selectBySessionId("s1")).thenReturn(revoked);
+        BizException denied = assertThrows(BizException.class,
+                () -> authService.refresh(resp.getRefreshToken(), JwtUtil.TYPE_STUDENT));
+        assertEquals(ErrorCode.UNAUTHORIZED, denied.getCode());
     }
 
     @Test

@@ -247,7 +247,20 @@ class FeedbackServiceGuardTest {
         assertEquals(new BigDecimal("0.90"), fb.getEmotionScore());
         assertEquals("垃圾", fb.getAiFlagged());
         verify(aiGateway).classify(eq("A&B <test> 食堂饭菜有垃圾 <b>"), eq(123L));
-        verify(feedbackMapper).updateById(fb);
+        // M2：AI 回填只更新 AI 字段（LambdaUpdateWrapper），不得用 updateById 全字段回写覆盖管理员并发状态
+        verify(feedbackMapper, never()).updateById(any(Feedback.class));
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Feedback>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper.class);
+        verify(feedbackMapper).update(org.mockito.ArgumentMatchers.isNull(), captor.capture());
+        String sqlSet = captor.getValue().getSqlSet();
+        assertNotNull(sqlSet);
+        assertTrue(sqlSet.contains("tag_id"));
+        assertTrue(sqlSet.contains("emotion"));
+        assertTrue(sqlSet.contains("ai_confidence"));
+        assertTrue(sqlSet.contains("ai_flagged"));
+        assertFalse(sqlSet.contains("status="));
+        assertFalse(sqlSet.contains("title="));
+        assertFalse(sqlSet.contains("content="));
     }
 
     @Test

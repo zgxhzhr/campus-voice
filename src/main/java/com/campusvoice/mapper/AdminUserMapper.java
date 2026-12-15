@@ -12,10 +12,15 @@ import java.time.LocalDateTime;
 @Mapper
 public interface AdminUserMapper extends BaseMapper<AdminUser> {
 
-    /** 原子自增失败次数，并在达到上限时写锁定标记与解锁时间 */
-    @Update("UPDATE admin_user SET failed_attempts = failed_attempts + 1, " +
+    /**
+     * 原子自增失败次数，并在达到上限时写锁定标记与解锁时间。
+     * 注意赋值顺序：MySQL 单表 UPDATE 的 SET 从左到右求值，CASE 必须写在 failed_attempts 自增之前，
+     * 否则 CASE 会读到已 +1 的新值导致阈值提前 1 次触发；H2 按标准 SQL 均使用旧值，二者结果一致。
+     */
+    @Update("UPDATE admin_user SET " +
             "locked = CASE WHEN failed_attempts + 1 >= #{maxAttempts} THEN 1 ELSE locked END, " +
-            "locked_until = CASE WHEN failed_attempts + 1 >= #{maxAttempts} THEN #{lockedUntil} ELSE locked_until END " +
+            "locked_until = CASE WHEN failed_attempts + 1 >= #{maxAttempts} THEN #{lockedUntil} ELSE locked_until END, " +
+            "failed_attempts = failed_attempts + 1 " +
             "WHERE id = #{id}")
     int incrementFailedAttempts(@Param("id") Long id,
                                 @Param("maxAttempts") int maxAttempts,

@@ -8,14 +8,19 @@ import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.interceptor.AuthContext;
 import com.campusvoice.mapper.FeedbackImageMapper;
 import com.campusvoice.mapper.FeedbackMapper;
+import com.campusvoice.vo.ImageVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -59,6 +64,7 @@ public class UploadService {
 
     private final FeedbackImageMapper imageMapper;
     private final FeedbackMapper feedbackMapper;
+    private final TransactionTemplate transactionTemplate;
 
     /** 单例 HTTP 客户端，避免每次上传新建连接池 */
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -75,8 +81,8 @@ public class UploadService {
     @Value("${upload.max-images-per-feedback:5}") private int maxImagesPerFeedback;
     @Value("${upload.max-total-size-mb:25}") private long maxTotalSizeMb;
 
-    /** 上传单张图片，返回图片记录（校验意见存在且属于当前学生） */
-    public FeedbackImage upload(Long feedbackId, MultipartFile file) {
+    /** 上传单张图片，返回对外图片视图 ImageVO（不含内部 minioPath；校验意见存在且属于当前学生） */
+    public ImageVO upload(Long feedbackId, MultipartFile file) {
         AuthContext.requireStudent();
         Feedback fb = feedbackMapper.selectById(feedbackId);
         if (fb == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
@@ -97,30 +103,13 @@ public class UploadService {
 
         // 按魔数识别真实图片格式，拒绝 SVG（可含脚本）与伪装文件
         DetectedImage detected = detectImage(bytes);
-        if (detected == null) {
+        if (detected == null || !isDecodableImage(bytes, detected.mime())) {
             throw new BizException(ErrorCode.UNSUPPORTED_MEDIA_TYPE,
                     "仅支持 JPEG/PNG/GIF/WebP 图片（不支持 SVG 或伪装格式）");
         }
 
-        // 每意见数量与累计大小限制（在发起上传前校验）
-        Long existingCount = imageMapper.selectCount(new LambdaQueryWrapper<FeedbackImage>()
-                .eq(FeedbackImage::getFeedbackId, feedbackId));
-        if (existingCount != null && existingCount >= maxImagesPerFeedback) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "每条意见最多上传 " + maxImagesPerFeedback + " 张图片");
-        }
-        List<FeedbackImage> existing = imageMapper.selectList(new LambdaQueryWrapper<FeedbackImage>()
-                .eq(FeedbackImage::getFeedbackId, feedbackId));
-        long totalSize = 0L;
-        if (existing != null) {
-            for (FeedbackImage img : existing) {
-                if (img != null && img.getFileSize() != null) totalSize += img.getFileSize();
-            }
-        }
-        long maxTotalBytes = Math.max(1, maxTotalSizeMb) * 1024 * 1024;
-        if (totalSize + file.getSize() > maxTotalBytes) {
-            throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE,
-                    "该意见图片累计大小不能超过 " + maxTotalSizeMb + "MB");
-        }
+        // 每意见数量与累计大小限制（先快速失败，最终在事务内加行锁复核）
+        assertImageQuota(feedbackId, file.getSize());
 
         if (!enabled) throw new BizException(ErrorCode.SERVICE_UNAVAILABLE, "图片存储未启用，请稍后再试");
 
@@ -143,14 +132,81 @@ public class UploadService {
         row.setFileSize((int) file.getSize());
         row.setMimeType(detected.mime());
         try {
-            imageMapper.insert(row);
+            // 事务内对意见行加锁后复核数量/累计大小并落库，缩小并发上传 TOCTOU 窗口
+            FeedbackImage saved = transactionTemplate != null
+                    ? transactionTemplate.execute(status -> {
+                        Feedback locked = feedbackMapper.selectByIdForUpdate(feedbackId);
+                        if (locked == null) throw new BizException(ErrorCode.NOT_FOUND, "意见不存在");
+                        assertImageQuota(feedbackId, file.getSize());
+                        imageMapper.insert(row);
+                        return row;
+                    })
+                    : insertWithoutTransaction(row, feedbackId, file.getSize());
+            FeedbackImage result = saved != null ? saved : row;
+            ImageVO vo = new ImageVO();
+            vo.setId(result.getId());
+            vo.setFileName(result.getFileName());
+            vo.setFileSize(result.getFileSize());
+            vo.setMimeType(result.getMimeType());
+            vo.setUrl(toAccessUrl(objectName));
+            vo.setCreatedAt(result.getCreatedAt());
+            return vo;
+        } catch (BizException e) {
+            // 复核失败：补偿删除已上传对象，保留业务错误码（400/413）
+            deleteObjectQuietly(objectName);
+            throw e;
         } catch (Exception e) {
             // DB 失败补偿删除已上传对象，避免遗留孤儿文件
             deleteObjectQuietly(objectName);
             log.error("图片记录写入失败，已尝试清理对象 object={}", objectName, e);
             throw new BizException(ErrorCode.INTERNAL, "图片保存失败，请稍后重试");
         }
+    }
+
+    private FeedbackImage insertWithoutTransaction(FeedbackImage row, Long feedbackId, long size) {
+        assertImageQuota(feedbackId, size);
+        imageMapper.insert(row);
         return row;
+    }
+
+    /** 校验每条意见的图片数量与累计大小上限 */
+    private void assertImageQuota(Long feedbackId, long incomingSize) {
+        Long existingCount = imageMapper.selectCount(new LambdaQueryWrapper<FeedbackImage>()
+                .eq(FeedbackImage::getFeedbackId, feedbackId));
+        if (existingCount != null && existingCount >= maxImagesPerFeedback) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "每条意见最多上传 " + maxImagesPerFeedback + " 张图片");
+        }
+        List<FeedbackImage> existing = imageMapper.selectList(new LambdaQueryWrapper<FeedbackImage>()
+                .eq(FeedbackImage::getFeedbackId, feedbackId));
+        long totalSize = 0L;
+        if (existing != null) {
+            for (FeedbackImage img : existing) {
+                if (img != null && img.getFileSize() != null) totalSize += img.getFileSize();
+            }
+        }
+        long maxTotalBytes = Math.max(1, maxTotalSizeMb) * 1024 * 1024;
+        if (totalSize + incomingSize > maxTotalBytes) {
+            throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE,
+                    "该意见图片累计大小不能超过 " + maxTotalSizeMb + "MB");
+        }
+    }
+
+    /** 进一步校验图片可解码（PNG/JPEG/GIF 用 ImageIO；WebP 校验 RIFF 长度字段），拦截仅伪造魔数的文件 */
+    private boolean isDecodableImage(byte[] bytes, String mime) {
+        try {
+            if ("image/webp".equals(mime)) {
+                if (bytes.length < 16) return false;
+                long riffSize = ((long) (bytes[4] & 0xFF) << 24) | ((bytes[5] & 0xFF) << 16)
+                        | ((bytes[6] & 0xFF) << 8) | (bytes[7] & 0xFF);
+                return riffSize >= 12 && riffSize + 8 <= bytes.length;
+            }
+            try (ByteArrayInputStream in = new ByteArrayInputStream(bytes)) {
+                BufferedImage img = ImageIO.read(in);
+                return img != null && img.getWidth() > 0 && img.getHeight() > 0;
+            }
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 按文件头魔数识别图片格式；仅允许 JPEG/PNG/GIF/WebP，其余（含 SVG/HTML/EXE）返回 null */
@@ -180,7 +236,7 @@ public class UploadService {
 
     /**
      * 详情接口使用的图片访问 URL：
-     * - 已启用且配置了访问密钥（私有 bucket）→ 短时效预签名 GET URL；
+     * - 已启用且配置了访问密钥（私有 bucket）→ 短时效预签名 GET URL（按对外地址的 Host 签名）；
      * - 否则回退为末端拼接直链（仅适用于公开只读 bucket）。
      */
     public String toAccessUrl(String objectName) {
@@ -188,13 +244,20 @@ public class UploadService {
         if (enabled && hasCredentials()) {
             return presignGetUrl(objectName);
         }
-        String base = trimSlash(publicUrl == null || publicUrl.isBlank() ? endpoint : publicUrl);
-        return base + "/" + bucket + "/" + objectName;
+        return externalBaseUrl() + "/" + bucket + "/" + objectName;
     }
 
-    /** 生成 SigV4 预签名 GET URL（有效期 minio.presign-expiry-seconds） */
+    /**
+     * 对外可访问的基础地址：优先 minio.public-url（公网域名/CDN/Nginx 反代），未配置时回退 minio.endpoint。
+     * 预签名签名与 Host 绑定，必须用浏览器实际访问的 Host 生成签名，否则远程浏览器无法加载图片。
+     */
+    private String externalBaseUrl() {
+        return trimSlash(publicUrl == null || publicUrl.isBlank() ? endpoint : publicUrl);
+    }
+
+    /** 生成 SigV4 预签名 GET URL（有效期 minio.presign-expiry-seconds，Host 取对外访问地址） */
     public String presignGetUrl(String objectName) {
-        String baseUrl = trimSlash(endpoint);
+        String baseUrl = externalBaseUrl();
         String path = "/" + bucket + "/" + objectName;
         URI uri = URI.create(baseUrl + path);
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);

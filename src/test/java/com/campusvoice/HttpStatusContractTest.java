@@ -13,6 +13,7 @@ import com.campusvoice.mapper.FeedbackReplyMapper;
 import com.campusvoice.mapper.FeedbackTagMapper;
 import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -60,6 +61,17 @@ class HttpStatusContractTest {
     @MockitoBean private FeedbackReplyMapper feedbackReplyMapper;
     @MockitoBean private FeedbackTagMapper feedbackTagMapper;
     @MockitoBean private StudentUserMapper studentUserMapper;
+
+    @BeforeEach
+    void defaultAdminAccount() {
+        // 拦截器会校验管理员账号存在/未锁定；默认提供可用管理员，个别用例可覆盖为 null/locked
+        AdminUser admin = new AdminUser();
+        admin.setId(1L);
+        admin.setUsername("admin");
+        admin.setLocked(false);
+        admin.setLockedUntil(null);
+        org.mockito.Mockito.lenient().when(adminUserMapper.selectById(1L)).thenReturn(admin);
+    }
 
     private String studentToken(long id) {
         return jwtUtil.sign(id, JwtUtil.TYPE_STUDENT, null);
@@ -214,11 +226,12 @@ class HttpStatusContractTest {
                 .andExpect(jsonPath("$.code").value(503));
     }
 
-    /** 合法 PNG 魔数 + 填充字节 */
+    /** 真实可解码的 1x1 PNG，按需在末尾补 0 到指定大小 */
     static byte[] pngBytes(int size) {
-        byte[] b = new byte[Math.max(size, 12)];
-        byte[] magic = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-        System.arraycopy(magic, 0, b, 0, magic.length);
+        byte[] tiny = java.util.Base64.getDecoder()
+                .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=");
+        byte[] b = new byte[Math.max(size, tiny.length)];
+        System.arraycopy(tiny, 0, b, 0, tiny.length);
         return b;
     }
 
@@ -343,6 +356,26 @@ class HttpStatusContractTest {
         mockMvc.perform(post("/api/v1/admin/auth/refresh-token")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + studentRefresh + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
+    void adminAccessTokenIsRejectedImmediatelyWhenAccountDeletedOrLocked() throws Exception {
+        when(adminUserMapper.selectById(1L)).thenReturn(null);
+        mockMvc.perform(get("/api/v1/admin/feedback")
+                        .header("Authorization", "Bearer " + adminToken(1)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+
+        AdminUser locked = new AdminUser();
+        locked.setId(1L);
+        locked.setUsername("admin");
+        locked.setLocked(true);
+        locked.setLockedUntil(LocalDateTime.now().plusMinutes(10));
+        when(adminUserMapper.selectById(1L)).thenReturn(locked);
+        mockMvc.perform(get("/api/v1/admin/feedback")
+                        .header("Authorization", "Bearer " + adminToken(1)))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(401));
     }

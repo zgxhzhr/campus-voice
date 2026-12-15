@@ -113,7 +113,7 @@ campus-voice/
 | 持久层 | MyBatis-Plus + MySQL 8 | 参数化查询，禁止 SQL 拼接 |
 | 对象存储 | MinIO（S3 兼容） | 存意见截图，可无缝换对象存储 |
 | 认证 | JWT | 学生匿名 token + 管理员登录 token 两套 |
-| 邮件 | SMTP | 验证码 + 回复通知，不可用时降级 |
+| 邮件 | SMTP | 验证码 + 回复通知（事务提交后发送）；生产 SMTP 失败返回 503，仅 dev profile 显式开启时回显验证码 |
 | 前端（本仓 `web/`） | Vue 3 + Vite + Element Plus + Pinia | 学生端响应式 / 管理端后台 |
 | 构建 | Gradle（含 GraalVM Native 插件） | `gradlew` 已随仓库提供 |
 
@@ -129,15 +129,15 @@ AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大�
 |---|---|
 | 匿名标识（学号/姓名/手机） | `MaskingService`：SHA-256 + per-user salt，**不可逆** |
 | 邮箱 | `EncryptionService`：AES-256-GCM **可逆**加密（发通知时解密），不落明文 |
-| 管理员密码 | BCrypt |
+| 管理员密码 | BCrypt；初始管理员由 `ADMIN_INIT_PASSWORD(_HASH)` 创建，旧库遗留 `admin123` 弱口令会被自动重置或停用 |
 | 学生数据可见性 | 只能通过匿名 token 查询自己提交的意见 |
 | 敏感内容 | 参数/Header 过滤（`XssFilter`）、参数化查询防注入；后端原样存储文本，XSS 由前端输出编码负责 |
 | 防刷 | 验证码 10 分钟有效、单验证码最多错误 5 次即作废（次数持久化于 `email_code.attempts`）、同邮箱每日提交上限可配置（默认 5 条）、验证码接口 60s 冷却 |
-| 防爆破 | 管理员登录 5 次失败锁定 30 分钟（原子 SQL 计数，事务异常不回滚）；refresh token 单次使用并轮转（`token_version` 可吊销） |
-| 图片 | 上传按魔数仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG 与伪装文件）、单张 ≤5MB、每单最多 5 张/累计 25MB；私有 bucket 下详情返回短时效预签名 URL |
+| 防爆破 | 管理员登录 5 次失败锁定 30 分钟（原子 SQL 计数，事务异常不回滚）；refresh token 按登录会话单次轮转（同账号多设备/多标签页各自独立，不互踢下线），管理员被锁定/删除后 access token 也立即失效 |
+| 图片 | 上传按魔数 + 可解码校验仅允许 PNG/JPEG/GIF/WebP（拒绝 SVG 与伪装文件）、单张 ≤5MB、每单最多 5 张/累计 25MB（落库前加行锁复核）；私有 bucket 下详情返回按对外 Host 签名的短时效预签名 URL |
 | AI 审计 | 所有 AI 调用与人工修改写 `ai_audit_log`（`feedback_id`、`old_value`、`executed_by` 等完整留痕，写入失败重试并 ERROR 告警） |
 
-> 代码审查与前端联调发现的阻断/高危问题已按 [10 后端修改文档](docs/10_后端修改文档.md)（BACKEND-FIX-v1.0）全部修复，回归测试见 `src/test/`（49 项全通过）。
+> 代码审查与前端联调发现的阻断/高危问题已按 [10 后端修改文档](docs/10_后端修改文档.md)（BACKEND-FIX-v1.0）全部修复；第二轮审查（C1/M1-M5/Minor）修复也已完成，回归测试见 `src/test/`（全量通过）。
 
 > 早期草案使用 MD5 + 盐（课堂快速实现），详细设计已升级为 **SHA-256/不可逆 + AES-GCM/可逆** 的分工方案，
 > 相关权衡与遗留项记录在开发文档的技术债清单中。
@@ -150,7 +150,7 @@ AI 调用统一封装在 `AiService` 接口之后，**改配置即可切换大�
 
 - JDK 17+
 - MySQL 8（本地或容器）
-- 可选：MinIO、SMTP 服务（缺失时相关功能走降级路径）
+- 可选：MinIO（未启用时上传返回 503，前端可跳过图片）；SMTP（生产需配置，未配置时发送验证码返回 503；本地无 SMTP 演示可用 dev profile 回显验证码，见下）
 
 ### 构建与运行
 
@@ -174,17 +174,32 @@ cd campus-voice
 ```bash
 MYSQL_PASSWORD=你的MySQL密码
 JWT_SECRET=至少32字节随机字符串
-MASKING_PEPPER=脱敏固定盐
+MASKING_PEPPER=脱敏固定盐（非空且长度≥16，否则启动失败）
 ENCRYPTION_MASTER_KEY=Base64编码的32字节AES密钥
 SQL_INIT_MODE=always          # 仅首次启动建表与初始化，之后改为 never
 MAIL_DEV_SHOW_CODE=false      # 生产必须关闭验证码回显（默认 false；仅 dev profile 显式开启才回显）
 ADMIN_INIT_PASSWORD=至少8位的初始管理员密码   # 首次启动且 admin_user 为空时创建 admin 账号；也可用 ADMIN_INIT_PASSWORD_HASH 传 BCrypt 哈希
 # 可选：ADMIN_INIT_USERNAME=admin
 # 可选：CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-# 可选：MINIO_PUBLIC_URL=https://cdn.example.com  MINIO_PRESIGN_EXPIRY_SECONDS=300
+# 可选：MINIO_ENDPOINT=http://localhost:9000（内部上传地址）
+# 可选：MINIO_PUBLIC_URL=https://cdn.example.com（浏览器访问图片的对外地址，预签名 URL 按该 Host 签名；生产必填）+ MINIO_PRESIGN_EXPIRY_SECONDS=300
 ```
 
 > 不再预置 `admin/admin123` 默认账号：`data.sql` 仅保留分类标签，管理员由 `AdminInitializer` 在表为空时按环境变量创建；未配置密码则跳过并打印 WARN。
+> 旧库遗留的 `admin/admin123` 弱口令会在启动时被识别：配置了 `ADMIN_INIT_PASSWORD(_HASH)` 则自动重置并吊销旧 token，未配置则停用该账号并输出 ERROR。
+
+**本地无 SMTP 演示（仅限本地开发/答辩，切勿用于生产）**：启用 `dev` profile 且显式允许回显验证码，`send-code` 响应才会带 `devCode`（日志仍不打印明文）：
+
+```bash
+# Linux / macOS
+SPRING_PROFILES_ACTIVE=dev MAIL_DEV_SHOW_CODE=true ./gradlew bootRun
+# Windows cmd（Git Bash 同理）
+set SPRING_PROFILES_ACTIVE=dev && set MAIL_DEV_SHOW_CODE=true && gradlew.bat bootRun
+```
+
+> 生产/非 dev 环境 SMTP 失败时 `send-code` 明确返回 503 且不含 `devCode`，不再降级回显。
+
+**旧库升级**：旧数据库（使用 22dcbb3/4831187 期 `schema.sql` 初始化）需先执行迁移脚本 `sql/migration_v1.1.sql`（新增 `token_version`/`attempts`/`old_value`/`auth_session`、`email_hash` 去重后改唯一索引、停用旧弱口令管理员），再启动应用；新库直接使用更新后的 `schema.sql` 即可。
 
 ```bash
 # 测试
@@ -194,7 +209,7 @@ ADMIN_INIT_PASSWORD=至少8位的初始管理员密码   # 首次启动且 admin
 ./gradlew nativeCompile
 ```
 
-> 数据库 DDL（`schema.sql`）与初始化数据（`data.sql`）随详细设计文档一并维护，位于 `src/main/resources/`。
+> 数据库 DDL（`schema.sql`）与初始化数据（`data.sql`）随详细设计文档一并维护，位于 `src/main/resources/`；旧库迁移脚本位于 `sql/migration_v1.1.sql`。
 > 首次启动需设置 `SQL_INIT_MODE=always` 建表与预置数据，之后改回 `never`（见[部署手册](docs/07_部署手册.md)）。
 
 ---
@@ -239,13 +254,13 @@ campus-voice/
 |---|---|---|
 | `POST` | `/api/v1/student/auth/send-code` | 发送邮箱验证码（SMTP 失败返回 503；仅 dev profile 显式开启才回显 `devCode`） |
 | `POST` | `/api/v1/student/auth/verify-code` | 验证码校验 → 返回匿名 token + refreshToken |
-| `POST` | `/api/v1/student/auth/refresh-token` | 刷新 token |
+| `POST` | `/api/v1/student/auth/refresh-token` | 刷新 token（按登录会话单次轮转，多设备互不影响） |
 | `POST` | `/api/v1/student/feedback` | 提交意见（自动触发 AI 分类/情绪/敏感词） |
 | `GET` | `/api/v1/student/feedback/mine` | 我的意见列表（凭匿名 token） |
 | `GET` | `/api/v1/student/feedback/{id}` | 意见详情（含 `images`；回复历史另调 `/replies`） |
 | `POST` | `/api/v1/student/feedback/{id}/reply` | 学生补充反馈 |
 | `GET` | `/api/v1/student/tags/suggest` | AI 标签补全 |
-| `POST` | `/api/v1/student/feedback/{id}/upload` | 图片上传（字段 `file`；魔数校验、最多 5 张/累计 25MB，MinIO 未配置返回 503） |
+| `POST` | `/api/v1/student/feedback/{id}/upload` | 图片上传（字段 `file`；魔数+可解码校验、最多 5 张/累计 25MB，返回 `{id,fileName,fileSize,mimeType,url,createdAt}`，MinIO 未配置返回 503） |
 
 **公共**
 
@@ -258,7 +273,7 @@ campus-voice/
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/api/v1/admin/auth/login` | 管理员登录 |
-| `POST` | `/api/v1/admin/auth/refresh-token` | 刷新 token |
+| `POST` | `/api/v1/admin/auth/refresh-token` | 刷新 token（按登录会话单次轮转，多设备互不影响） |
 | `GET` | `/api/v1/admin/feedback` | 意见列表（按分类/状态/时间/情绪筛选） |
 | `GET` | `/api/v1/admin/feedback/{id}` | 意见详情 + AI 辅助面板 |
 | `GET` | `/api/v1/admin/feedback/{id}/replies` | 回复历史 |

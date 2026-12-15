@@ -10,7 +10,7 @@ public class ImageVO {
     private String fileName;
     private Integer fileSize;
     private String mimeType;
-    /** 可直接访问的图片 URL（由 minio.public-url + bucket + minioPath 拼出） */
+    /** 可直接访问的图片 URL（私有 bucket 为短时效预签名 GET URL；未配密钥时回退对外直链） */
     private String url;
     private LocalDateTime createdAt;
 }

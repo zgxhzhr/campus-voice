@@ -16,8 +16,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,12 +32,13 @@ class UploadServiceSecurityTest {
 
     @Mock private FeedbackImageMapper imageMapper;
     @Mock private FeedbackMapper feedbackMapper;
+    @Mock private TransactionTemplate transactionTemplate;
 
     private UploadService uploadService;
 
     @BeforeEach
     void setUp() {
-        uploadService = new UploadService(imageMapper, feedbackMapper);
+        uploadService = new UploadService(imageMapper, feedbackMapper, transactionTemplate);
         ReflectionTestUtils.setField(uploadService, "enabled", false);
         ReflectionTestUtils.setField(uploadService, "endpoint", "http://localhost:9000");
         ReflectionTestUtils.setField(uploadService, "publicUrl", "");
@@ -58,10 +61,13 @@ class UploadServiceSecurityTest {
         AuthContext.clear();
     }
 
+    /** 真实可解码的 1x1 PNG，按需在末尾补 0 到指定大小（ImageIO 会忽略 IEND 之后的填充字节） */
+    private static final byte[] TINY_PNG = Base64.getDecoder()
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=");
+
     private static byte[] png(int size) {
-        byte[] b = new byte[Math.max(12, size)];
-        byte[] magic = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-        System.arraycopy(magic, 0, b, 0, magic.length);
+        byte[] b = new byte[Math.max(TINY_PNG.length, size)];
+        System.arraycopy(TINY_PNG, 0, b, 0, TINY_PNG.length);
         return b;
     }
 
@@ -118,6 +124,18 @@ class UploadServiceSecurityTest {
         assertTrue(url.contains("X-Amz-Expires=300"));
         assertTrue(url.contains("X-Amz-Credential=ak-test%2F"));
         assertTrue(url.contains("X-Amz-SignedHeaders=host"));
+        assertTrue(url.contains("X-Amz-Signature="));
+    }
+
+    @Test
+    void presignedGetUrlSignsAgainstPublicHostWhenConfigured() {
+        ReflectionTestUtils.setField(uploadService, "enabled", true);
+        ReflectionTestUtils.setField(uploadService, "publicUrl", "https://cdn.example.com/");
+        String url = uploadService.toAccessUrl("abc.png");
+        assertNotNull(url);
+        // 签名 Host 必须取对外访问地址，而不是内部 localhost endpoint，否则远程浏览器无法加载
+        assertTrue(url.startsWith("https://cdn.example.com/campus-voice/abc.png?X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+        assertFalse(url.contains("localhost"));
         assertTrue(url.contains("X-Amz-Signature="));
     }
 

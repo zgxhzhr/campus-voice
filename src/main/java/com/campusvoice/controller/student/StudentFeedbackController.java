@@ -3,12 +3,12 @@ package com.campusvoice.controller.student;
 import com.campusvoice.dto.ReplyRequest;
 import com.campusvoice.dto.SubmitFeedbackRequest;
 import com.campusvoice.entity.Feedback;
-import com.campusvoice.entity.FeedbackImage;
 import com.campusvoice.entity.FeedbackReply;
 import com.campusvoice.service.FeedbackService;
 import com.campusvoice.service.UploadService;
 import com.campusvoice.vo.ApiResponse;
 import com.campusvoice.vo.FeedbackDetailVO;
+import com.campusvoice.vo.ImageVO;
 import com.campusvoice.vo.PageVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -59,7 +59,7 @@ public class StudentFeedbackController {
 
     /** 上传图片（可选，MinIO 未启用时返回错误，前端可跳过） */
     @PostMapping("/{id}/upload")
-    public ApiResponse<FeedbackImage> upload(@PathVariable Long id, @RequestParam("file") MultipartFile file) {
+    public ApiResponse<ImageVO> upload(@PathVariable Long id, @RequestParam("file") MultipartFile file) {
         return ApiResponse.ok(uploadService.upload(id, file));
     }
 }

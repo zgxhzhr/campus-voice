@@ -3,10 +3,12 @@ package com.campusvoice.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.campusvoice.dto.TokenResponse;
 import com.campusvoice.entity.AdminUser;
+import com.campusvoice.entity.AuthSession;
 import com.campusvoice.entity.StudentUser;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.mapper.AdminUserMapper;
+import com.campusvoice.mapper.AuthSessionMapper;
 import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
 import com.campusvoice.util.ValidationUtil;
@@ -20,6 +22,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 /** 学生匿名认证（F-S2/F-S3）：邮箱验证码 -> 签发匿名 token */
 @Slf4j
@@ -29,6 +32,7 @@ public class AuthService {
 
     private final StudentUserMapper studentMapper;
     private final AdminUserMapper adminMapper;
+    private final AuthSessionMapper authSessionMapper;
     private final EmailService emailService;
     private final MaskingService maskingService;
     private final EncryptionService encryptionService;
@@ -67,16 +71,34 @@ public class AuthService {
             }
         }
 
-        int tokenVersion = user.getTokenVersion() == null ? 0 : user.getTokenVersion();
+        // 每次登录创建独立会话：多设备/多标签页各自轮转，互不踢下线
+        int sessionVersion = 0;
+        String sid = createSession(user.getId(), JwtUtil.TYPE_STUDENT);
         String token = jwtUtil.sign(user.getId(), JwtUtil.TYPE_STUDENT, null);
-        String refresh = jwtUtil.signRefresh(user.getId(), JwtUtil.TYPE_STUDENT, tokenVersion);
+        String refresh = jwtUtil.signRefresh(user.getId(), JwtUtil.TYPE_STUDENT, sessionVersion, sid);
         return new TokenResponse(token, refresh, JwtUtil.TYPE_STUDENT);
     }
 
+    /** 创建登录会话，返回 sessionId */
+    private String createSession(Long userId, String userType) {
+        String sid = UUID.randomUUID().toString().replace("-", "");
+        AuthSession session = new AuthSession();
+        session.setSessionId(sid);
+        session.setUserId(userId);
+        session.setUserType(userType);
+        session.setTokenVersion(0);
+        session.setExpiresAt(LocalDateTime.now().plusDays(jwtUtil.refreshTtlDays()));
+        session.setRevoked(false);
+        authSessionMapper.insert(session);
+        return sid;
+    }
+
     /**
-     * 刷新 token：校验 refresh token、账号存在性与可用性、轮转版本后签发新 token。
-     * 学生刷新接口只接受 STUDENT 域，管理员刷新接口只接受 ADMIN 域。
-     * 刷新即轮转（token_version + 1），旧 refresh token 立即失效。
+     * 刷新 token：
+     * - 携带 sid 的会话级 refresh token：校验会话存在/未吊销/未过期/域匹配，仅原子轮转该会话版本
+     *   （同账号其他会话不受影响，同一会话旧 token 立即失效）；
+     * - 旧版无 sid 的 refresh token：沿用用户级 token_version 轮转（兼容旧客户端，下次登录后自动切换为会话级）。
+     * 学生刷新接口只接受 STUDENT 域，管理员刷新接口只接受 ADMIN 域；均校验账号存在/管理员未锁定。
      */
     public TokenResponse refresh(String refreshToken, String expectedType) {
         Claims claims;
@@ -99,7 +121,62 @@ public class AuthService {
             throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 无效");
         }
         int version = jwtUtil.tokenVersion(claims);
+        String sid = jwtUtil.sessionId(claims);
+        if (sid != null && !sid.isBlank()) {
+            return refreshBySession(sid, realType, userId, version);
+        }
+        return refreshLegacy(realType, userId, version);
+    }
 
+    /** 会话级刷新：只轮转当前会话版本 */
+    private TokenResponse refreshBySession(String sid, String realType, Long userId, int version) {
+        AuthSession session = authSessionMapper.selectBySessionId(sid);
+        int sessionVersion = session == null || session.getTokenVersion() == null ? -1 : session.getTokenVersion();
+        if (session == null
+                || Boolean.TRUE.equals(session.getRevoked())
+                || !realType.equals(session.getUserType())
+                || !userId.equals(session.getUserId())
+                || session.getExpiresAt() == null
+                || !session.getExpiresAt().isAfter(LocalDateTime.now())
+                || sessionVersion != version) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 已失效，请重新登录");
+        }
+
+        if (JwtUtil.TYPE_STUDENT.equals(realType)) {
+            StudentUser user = studentMapper.selectById(userId);
+            if (user == null) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "账号不存在或已失效，请重新登录");
+            }
+            if (authSessionMapper.rotate(sid, version) == 0) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 已失效，请重新登录");
+            }
+            String token = jwtUtil.sign(userId, JwtUtil.TYPE_STUDENT, null);
+            String refresh = jwtUtil.signRefresh(userId, JwtUtil.TYPE_STUDENT, version + 1, sid);
+            return new TokenResponse(token, refresh, JwtUtil.TYPE_STUDENT);
+        }
+
+        if (JwtUtil.TYPE_ADMIN.equals(realType)) {
+            AdminUser admin = adminMapper.selectById(userId);
+            if (admin == null) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "管理员账号不存在或已失效");
+            }
+            if (Boolean.TRUE.equals(admin.getLocked())
+                    && (admin.getLockedUntil() == null || admin.getLockedUntil().isAfter(LocalDateTime.now()))) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "管理员账号已被锁定，请稍后再试");
+            }
+            if (authSessionMapper.rotate(sid, version) == 0) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 已失效，请重新登录");
+            }
+            String token = jwtUtil.sign(userId, JwtUtil.TYPE_ADMIN, admin.getUsername());
+            String refresh = jwtUtil.signRefresh(userId, JwtUtil.TYPE_ADMIN, version + 1, sid);
+            return new TokenResponse(token, refresh, JwtUtil.TYPE_ADMIN);
+        }
+
+        throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 域无效");
+    }
+
+    /** 旧版无 sid refresh token 的兼容轮转路径（共享用户级 token_version） */
+    private TokenResponse refreshLegacy(String realType, Long userId, int version) {
         if (JwtUtil.TYPE_STUDENT.equals(realType)) {
             StudentUser user = studentMapper.selectById(userId);
             if (user == null) {

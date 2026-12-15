@@ -123,8 +123,11 @@ public class EmailService {
             }
             throw new BizException(ErrorCode.BAD_REQUEST, "验证码错误");
         }
+        // 原子一次性消费，避免两个并发正确请求都通过 select 后重复使用
+        if (emailCodeMapper.markUsed(row.getId()) == 0) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "验证码已过期或已作废，请重新发送");
+        }
         row.setUsed(true);
-        emailCodeMapper.updateById(row);
     }
 
     /**

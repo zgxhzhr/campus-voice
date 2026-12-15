@@ -44,12 +44,21 @@ public class JwtUtil {
                 .compact();
     }
 
-    /** 签发 refresh token（有效期更长，claim.type=REFRESH），ver 用于轮转吊销旧 token */
+    /** 签发 refresh token（有效期更长，claim.type=REFRESH），ver 用于轮转吊销旧 token（旧版共享用户版本号） */
     public String signRefresh(Long userId, String realType, int tokenVersion) {
+        return signRefresh(userId, realType, tokenVersion, null);
+    }
+
+    /**
+     * 签发会话级 refresh token：sid 标识一次登录会话，ver 为该会话独立的轮转版本。
+     * 同一账号多设备/多标签页各自持有不同 sid，互不踢下线；同一 sid 的旧 refresh 仍立即失效。
+     */
+    public String signRefresh(Long userId, String realType, int tokenVersion, String sessionId) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("type", "REFRESH");
         claims.put("realType", realType);
         claims.put("ver", tokenVersion);
+        if (sessionId != null && !sessionId.isBlank()) claims.put("sid", sessionId);
         return Jwts.builder()
                 .claims(claims)
                 .subject(String.valueOf(userId))
@@ -62,6 +71,11 @@ public class JwtUtil {
     /** 兼容旧调用：版本号视为 0 */
     public String signRefresh(Long userId, String realType) {
         return signRefresh(userId, realType, 0);
+    }
+
+    /** refresh token 有效期（天），用于创建会话过期时间 */
+    public long refreshTtlDays() {
+        return refreshTtlDays;
     }
 
     /** 解析并校验签名/过期，失败抛异常由拦截器转为 401 */
@@ -80,5 +94,10 @@ public class JwtUtil {
     public int tokenVersion(Claims c) {
         Number n = c.get("ver", Number.class);
         return n == null ? 0 : n.intValue();
+    }
+
+    /** 读取会话 ID（旧版 token 无此 claim，返回 null） */
+    public String sessionId(Claims c) {
+        return c.get("sid", String.class);
     }
 }

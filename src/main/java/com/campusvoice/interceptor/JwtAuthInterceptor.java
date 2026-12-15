@@ -1,7 +1,9 @@
 package com.campusvoice.interceptor;
 
+import com.campusvoice.entity.AdminUser;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
+import com.campusvoice.mapper.AdminUserMapper;
 import com.campusvoice.util.JwtUtil;
 import io.jsonwebtoken.Claims;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,11 +12,14 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
+import java.time.LocalDateTime;
+
 /** JWT 认证拦截器：校验 token 并写入 AuthContext，按路径前缀强制校验学生/管理员域 */
 @Component
 @RequiredArgsConstructor
 public class JwtAuthInterceptor implements HandlerInterceptor {
     private final JwtUtil jwtUtil;
+    private final AdminUserMapper adminMapper;
 
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse resp, Object handler) {
@@ -41,7 +46,19 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
         if (uri.startsWith("/api/v1/student/") && !JwtUtil.TYPE_STUDENT.equals(type)) {
             throw new BizException(ErrorCode.FORBIDDEN, "无权限访问学生端接口");
         }
-        AuthContext.set(jwtUtil.userId(claims), type);
+        Long userId = jwtUtil.userId(claims);
+        // 管理员 access token 吊销兜底：账号已删除/锁定（含旧弱口令停用、异常锁定）立即失效，不必等 12 小时过期
+        if (JwtUtil.TYPE_ADMIN.equals(type)) {
+            AdminUser admin = adminMapper.selectById(userId);
+            if (admin == null) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "管理员账号不存在或已失效，请重新登录");
+            }
+            if (Boolean.TRUE.equals(admin.getLocked())
+                    && (admin.getLockedUntil() == null || admin.getLockedUntil().isAfter(LocalDateTime.now()))) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "管理员账号已被锁定，请稍后再试");
+            }
+        }
+        AuthContext.set(userId, type);
         return true;
     }
 
