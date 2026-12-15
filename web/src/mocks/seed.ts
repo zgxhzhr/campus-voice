@@ -301,3 +301,70 @@ export const mockIdentity = {
 /** 模拟已被封禁/占用判重的固定学号与手机号 */
 export const MOCK_CONFLICT_STUDENT_NO = 'DUP001'
 export const MOCK_CONFLICT_PHONE = '13800000000'
+
+/**
+ * mock 数据持久化（仅开发环境）：学生端与管理员端通常在不同标签页/刷新后打开，
+ * 而模块内存各自独立、刷新会重置种子数据，导致“学生刚提交的意见管理员端看不到”。
+ * 这里把可变业务数据写入 localStorage，并用 storage 事件跨标签页同步；
+ * 身份绑定状态 mockIdentity 仍保持会话内内存（刷新后重置，便于反复演示未绑定流程）。
+ */
+const MOCK_STORAGE_KEY = 'cv.mock.data.v1'
+
+interface MockPersistedData {
+  feedbackStore: Feedback[]
+  replyStore: FeedbackReply[]
+  commentStore: MockComment[]
+  urgedFeedbackIds: number[]
+}
+
+function applyMockData(data: Partial<MockPersistedData>): void {
+  if (Array.isArray(data.feedbackStore)) {
+    feedbackStore.splice(0, feedbackStore.length, ...data.feedbackStore)
+  }
+  if (Array.isArray(data.replyStore)) {
+    replyStore.splice(0, replyStore.length, ...data.replyStore)
+  }
+  if (Array.isArray(data.commentStore)) {
+    commentStore.splice(0, commentStore.length, ...data.commentStore)
+  }
+  if (Array.isArray(data.urgedFeedbackIds)) {
+    urgedFeedbackIds.clear()
+    data.urgedFeedbackIds.forEach((id) => urgedFeedbackIds.add(id))
+  }
+}
+
+/** 每次 mock 写操作后调用，把当前业务数据落到 localStorage（跨标签页共享） */
+export function persistMockData(): void {
+  if (typeof window === 'undefined') return
+  try {
+    const data: MockPersistedData = {
+      feedbackStore,
+      replyStore,
+      commentStore,
+      urgedFeedbackIds: [...urgedFeedbackIds],
+    }
+    window.localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(data))
+  } catch {
+    /* 隐私模式/存储不可用时退回纯内存 mock */
+  }
+}
+
+if (typeof window !== 'undefined') {
+  // 初始化时优先恢复上次会话的数据（若解析失败则使用种子数据）
+  try {
+    const raw = window.localStorage.getItem(MOCK_STORAGE_KEY)
+    if (raw) applyMockData(JSON.parse(raw) as Partial<MockPersistedData>)
+  } catch {
+    /* 损坏数据忽略，退回种子 */
+  }
+  // 其他标签页写入后，本标签页同步到最新数据并通知页面刷新队列/统计
+  window.addEventListener('storage', (event) => {
+    if (event.key !== MOCK_STORAGE_KEY) return
+    try {
+      if (event.newValue) applyMockData(JSON.parse(event.newValue) as Partial<MockPersistedData>)
+    } catch {
+      return
+    }
+    window.dispatchEvent(new Event('cv:feedback-changed'))
+  })
+}

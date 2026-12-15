@@ -16,6 +16,7 @@ import {
   commentStore,
   feedbackStore,
   mockIdentity,
+  persistMockData,
   replyStore,
   urgedFeedbackIds,
   type MockComment,
@@ -241,6 +242,7 @@ export const handlers = [
       images: [],
     }
     feedbackStore.unshift(item)
+    persistMockData()
     return ok(item)
   }),
 
@@ -325,6 +327,7 @@ export const handlers = [
     })
     item.status = 'HANDLING'
     item.updatedAt = new Date().toISOString()
+    persistMockData()
     return ok(null)
   }),
 
@@ -339,6 +342,7 @@ export const handlers = [
     if (urgedFeedbackIds.has(item.id)) return bizFail(400, '您已代催过该意见')
     urgedFeedbackIds.add(item.id)
     item.urgeCount = (item.urgeCount ?? 0) + 1
+    persistMockData()
     return ok({ feedbackId: item.id, urgeCount: item.urgeCount, urged: true })
   }),
 
@@ -373,6 +377,7 @@ export const handlers = [
     }
     commentStore.push(row)
     item.commentCount = (item.commentCount ?? 0) + 1
+    persistMockData()
     return ok(toCommentVO(row, 'student'))
   }),
 
@@ -390,6 +395,7 @@ export const handlers = [
     }
     commentStore.splice(idx, 1)
     item.commentCount = Math.max(0, (item.commentCount ?? 0) - 1)
+    persistMockData()
     return ok(null)
   }),
 
@@ -409,6 +415,7 @@ export const handlers = [
       createdAt: new Date().toISOString(),
     }
     item.images = [...(item.images ?? []), image]
+    persistMockData()
     return ok(image)
   }),
 
@@ -499,6 +506,7 @@ export const handlers = [
     if (!item) return bizFail(404, '意见不存在')
     const body = (await request.json()) as { tagId: number }
     item.tagId = body.tagId
+    persistMockData()
     return ok(null)
   }),
 
@@ -509,6 +517,7 @@ export const handlers = [
     if (!item) return bizFail(404, '意见不存在')
     const body = (await request.json()) as { emotion: Emotion }
     item.emotion = body.emotion
+    persistMockData()
     return ok(null)
   }),
 
@@ -530,6 +539,7 @@ export const handlers = [
       item.revokeReason = body.reason?.trim() || null
     }
     item.updatedAt = new Date().toISOString()
+    persistMockData()
     return ok(null)
   }),
 
@@ -558,6 +568,7 @@ export const handlers = [
     })
     item.status = 'REPLIED'
     item.updatedAt = new Date().toISOString()
+    persistMockData()
     return ok(null)
   }),
 
@@ -588,6 +599,7 @@ export const handlers = [
         other.mergedFromId = item.id
       }
     }
+    persistMockData()
     return ok(null)
   }),
 
@@ -609,6 +621,7 @@ export const handlers = [
     item.revokedAt = new Date(now).toISOString()
     item.revokeReason = body.reason?.trim() || null
     item.updatedAt = new Date(now).toISOString()
+    persistMockData()
     return ok(null)
   }),
 
@@ -640,6 +653,7 @@ export const handlers = [
     }
     commentStore.push(row)
     item.commentCount = (item.commentCount ?? 0) + 1
+    persistMockData()
     return ok(toCommentVO(row, 'admin'))
   }),
 
@@ -653,6 +667,7 @@ export const handlers = [
     if (!item || idx < 0) return bizFail(404, '评论不存在')
     commentStore.splice(idx, 1)
     item.commentCount = Math.max(0, (item.commentCount ?? 0) - 1)
+    persistMockData()
     return ok(null)
   }),
 
