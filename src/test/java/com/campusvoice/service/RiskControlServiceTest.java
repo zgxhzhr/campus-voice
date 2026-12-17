@@ -49,6 +49,11 @@ class RiskControlServiceTest {
         ReflectionTestUtils.setField(riskControlService, "dailyCommentPerDevice", 4);
         ReflectionTestUtils.setField(riskControlService, "bindFailLimit", 2);
         ReflectionTestUtils.setField(riskControlService, "bindFailWindowMinutes", 15);
+        ReflectionTestUtils.setField(riskControlService, "adminLoginIpLimit", 2);
+        ReflectionTestUtils.setField(riskControlService, "adminLoginIpWindowMinutes", 15);
+        ReflectionTestUtils.setField(riskControlService, "verifyCodeFailIpLimit", 2);
+        ReflectionTestUtils.setField(riskControlService, "verifyCodeFailDeviceLimit", 3);
+        ReflectionTestUtils.setField(riskControlService, "verifyCodeFailWindowMinutes", 15);
 
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.setRemoteAddr("10.0.0.8");
@@ -98,6 +103,25 @@ class RiskControlServiceTest {
         assertEquals(ErrorCode.TOO_MANY_REQUESTS, e.getCode());
         assertEquals(900L, e.getRetryAfterSeconds());
         assertTrue(e.getMessage().contains("绑定失败"));
+    }
+
+    @Test
+    void adminLoginAndVerifyCodeFailuresAreRateLimited() {
+        when(logMapper.countByIp(eq(RiskAction.ADMIN_LOGIN_FAIL.name()), eq("10.0.0.8"), any())).thenReturn(1L);
+        assertDoesNotThrow(() -> riskControlService.assertAdminLoginAllowed());
+        when(logMapper.countByIp(eq(RiskAction.ADMIN_LOGIN_FAIL.name()), eq("10.0.0.8"), any())).thenReturn(2L);
+        BizException admin = assertThrows(BizException.class, () -> riskControlService.assertAdminLoginAllowed());
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, admin.getCode());
+        assertEquals(900L, admin.getRetryAfterSeconds());
+
+        reset(logMapper);
+        String action = RiskAction.VERIFY_EMAIL_CODE_FAIL.name();
+        when(logMapper.countByIp(eq(action), eq("10.0.0.8"), any())).thenReturn(0L);
+        when(logMapper.countByDevice(eq(action), eq("dev-001"), any())).thenReturn(0L);
+        assertDoesNotThrow(() -> riskControlService.assertVerifyCodeAllowed());
+        when(logMapper.countByDevice(eq(action), eq("dev-001"), any())).thenReturn(3L);
+        BizException code = assertThrows(BizException.class, () -> riskControlService.assertVerifyCodeAllowed());
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, code.getCode());
     }
 
     @Test

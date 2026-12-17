@@ -10,9 +10,9 @@ const router = useRouter()
 const route = useRoute()
 const detailOpen = computed(() => route.name === 'admin-dossier')
 
-function logout() {
-  auth.logoutAdmin()
-  void router.push({ name: 'admin-login' })
+async function logout() {
+  await auth.logoutAdmin()
+  await router.push({ name: 'admin-login' })
 }
 </script>
 

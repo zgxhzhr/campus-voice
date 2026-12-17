@@ -32,6 +32,7 @@ class AdminServiceTest {
 
     @Mock private AdminUserMapper adminMapper;
     @Mock private AuthSessionMapper authSessionMapper;
+    @Mock private RiskControlService riskControlService;
     @Mock private JwtUtil jwtUtil;
 
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
@@ -39,7 +40,7 @@ class AdminServiceTest {
 
     @BeforeEach
     void setUp() {
-        adminService = new AdminService(adminMapper, authSessionMapper, jwtUtil);
+        adminService = new AdminService(adminMapper, authSessionMapper, riskControlService, jwtUtil);
         ReflectionTestUtils.setField(adminService, "maxAttempts", 5);
         ReflectionTestUtils.setField(adminService, "lockMinutes", 30);
     }
@@ -88,7 +89,7 @@ class AdminServiceTest {
         when(adminMapper.resetLoginFailures(1L)).thenReturn(1);
         when(jwtUtil.refreshTtlDays()).thenReturn(7L);
         when(authSessionMapper.insert(any(AuthSession.class))).thenReturn(1);
-        when(jwtUtil.sign(1L, JwtUtil.TYPE_ADMIN, "admin")).thenReturn("access");
+        when(jwtUtil.sign(eq(1L), eq(JwtUtil.TYPE_ADMIN), eq("admin"), anyString())).thenReturn("access");
         when(jwtUtil.signRefresh(eq(1L), eq(JwtUtil.TYPE_ADMIN), eq(0), anyString())).thenReturn("refresh");
 
         TokenResponse resp = adminService.login("admin", "right-password");
@@ -109,5 +110,35 @@ class AdminServiceTest {
         BizException ex = assertThrows(BizException.class, () -> adminService.login("admin", "wrong"));
         assertEquals(ErrorCode.UNAUTHORIZED, ex.getCode());
         verify(adminMapper).incrementFailedAttempts(eq(1L), eq(5), any(LocalDateTime.class));
+        verify(riskControlService).recordAdminLoginFail();
+    }
+
+    @Test
+    void loginNormalizesWhitespaceAndEnforcesBcryptInputBounds() {
+        // 超过 BCrypt 72 字节的密码直接拒绝，不查库也不做哈希（防截断绕过/DoS）
+        String longPassword = "a".repeat(73);
+        BizException tooLong = assertThrows(BizException.class,
+                () -> adminService.login("admin", longPassword));
+        assertEquals(ErrorCode.UNAUTHORIZED, tooLong.getCode());
+        verifyNoInteractions(adminMapper, riskControlService);
+
+        // 首尾带空白的账号按 trim 后查询（测试用 lenient，避免影响未触发用例）
+        when(adminMapper.selectOne(any())).thenReturn(null);
+        BizException unknown = assertThrows(BizException.class,
+                () -> adminService.login("  admin  ", "some-password"));
+        assertEquals(ErrorCode.UNAUTHORIZED, unknown.getCode());
+        verify(riskControlService).assertAdminLoginAllowed();
+        verify(riskControlService).recordAdminLoginFail();
+    }
+
+    @Test
+    void ipRateLimitRejectsBeforeAccountLookup() {
+        doThrow(new BizException(ErrorCode.TOO_MANY_REQUESTS, "登录尝试过于频繁，请稍后再试", 900L))
+                .when(riskControlService).assertAdminLoginAllowed();
+        BizException ex = assertThrows(BizException.class,
+                () -> adminService.login("admin", "whatever"));
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, ex.getCode());
+        assertEquals(900L, ex.getRetryAfterSeconds());
+        verifyNoInteractions(adminMapper);
     }
 }

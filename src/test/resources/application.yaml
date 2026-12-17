@@ -48,6 +48,11 @@ security:
   daily-submit-limit: 5
   login-max-attempts: 5
   lock-minutes: 30
+  admin-login-ip-limit: 20
+  admin-login-ip-window-minutes: 15
+  verify-code-fail-ip-limit: 10
+  verify-code-fail-device-limit: 20
+  verify-code-fail-window-minutes: 15
   daily-urge-limit: 20
   daily-submit-limit-per-ip: 20
   daily-submit-limit-per-device: 20

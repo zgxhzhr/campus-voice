@@ -12,6 +12,11 @@ const showBindLink = computed(
   () => auth.studentReady && Boolean(auth.identity) && !auth.identityBound,
 )
 
+async function logout() {
+  await auth.logoutStudent()
+  await router.push({ name: 'student-login' })
+}
+
 watch(
   () => auth.studentReady,
   (ready) => {
@@ -47,6 +52,14 @@ watch(
         >
           {{ auth.identity.displayCode }}
         </span>
+        <button
+          v-if="auth.studentReady"
+          type="button"
+          class="bar__link bar__logout"
+          @click="logout"
+        >
+          退出
+        </button>
       </nav>
     </header>
 
@@ -94,6 +107,18 @@ watch(
 .bar__link {
   font-size: var(--fs-sm);
   border-bottom: 0;
+}
+
+.bar__logout {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.bar__logout:hover {
+  color: var(--ink);
 }
 
 .bar__bind {

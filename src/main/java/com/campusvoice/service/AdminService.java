@@ -15,6 +15,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -34,25 +35,44 @@ public class AdminService {
 
     private final AdminUserMapper adminMapper;
     private final AuthSessionMapper authSessionMapper;
+    private final RiskControlService riskControlService;
     private final JwtUtil jwtUtil;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+
+    /** BCrypt 只取前 72 字节，超长密码必须显式拒绝，避免“第 73 字节起被忽略”的截断绕过 */
+    private static final int MAX_BCRYPT_PASSWORD_BYTES = 72;
+    /** 未知账号也走一次 BCrypt，降低按响应耗时枚举管理员用户名的风险 */
+    private static final String DUMMY_BCRYPT = new BCryptPasswordEncoder().encode("campus-voice-dummy-password");
 
     @Value("${security.login-max-attempts:5}") private int maxAttempts;
     @Value("${security.lock-minutes:30}") private int lockMinutes;
 
     @Transactional(noRollbackFor = BizException.class)
     public TokenResponse login(String username, String password) {
+        // 输入归一化与边界：去首尾空白、限制账号长度、拒绝超过 BCrypt 72 字节的密码
+        String user = username == null ? "" : username.trim();
+        if (user.isEmpty() || user.length() > 64 || password == null || password.isEmpty()
+                || password.getBytes(StandardCharsets.UTF_8).length > MAX_BCRYPT_PASSWORD_BYTES) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
+        }
+        // IP 级失败频控：先于账号查询拦截口令喷洒/撞库
+        riskControlService.assertAdminLoginAllowed();
+
         AdminUser admin = adminMapper.selectOne(new LambdaQueryWrapper<AdminUser>()
-                .eq(AdminUser::getUsername, username));
-        if (admin == null) throw new BizException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
+                .eq(AdminUser::getUsername, user));
+        if (admin == null) {
+            encoder.matches(password, DUMMY_BCRYPT);
+            riskControlService.recordAdminLoginFail();
+            throw new BizException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
+        }
 
         LocalDateTime now = LocalDateTime.now();
 
-        // 锁定检查：未到期直接拒绝
+        // 锁定检查：未到期直接拒绝（文案统一，不暴露账号是否存在或锁定原因）
         if (Boolean.TRUE.equals(admin.getLocked()) && admin.getLockedUntil() != null
                 && admin.getLockedUntil().isAfter(now)) {
             long retryAfter = Math.max(1, Duration.between(now, admin.getLockedUntil()).getSeconds());
-            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "账号已锁定，请稍后再试", retryAfter);
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "登录尝试过于频繁，请稍后再试", retryAfter);
         }
         // 锁定到期：先持久化重置，避免失败路径回滚导致状态残留
         // 注意：仅在 locked=true 且锁定时间已过（或为空）时重置；未锁定的失败计数必须保留以便累计到阈值
@@ -73,9 +93,10 @@ public class AdminService {
             int failed = latest != null && latest.getFailedAttempts() != null
                     ? latest.getFailedAttempts() : expectedFailed;
             boolean lockedNow = latest != null && Boolean.TRUE.equals(latest.getLocked());
+            riskControlService.recordAdminLoginFail();
             if (lockedNow || failed >= maxAttempts) {
                 throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
-                        "连续失败 " + failed + " 次，账号锁定 " + lockMinutes + " 分钟", (long) lockMinutes * 60);
+                        "登录尝试过于频繁，请稍后再试", (long) lockMinutes * 60);
             }
             throw new BizException(ErrorCode.UNAUTHORIZED, "账号或密码错误");
         }
@@ -97,7 +118,7 @@ public class AdminService {
         session.setRevoked(false);
         authSessionMapper.insert(session);
 
-        String token = jwtUtil.sign(admin.getId(), JwtUtil.TYPE_ADMIN, admin.getUsername());
+        String token = jwtUtil.sign(admin.getId(), JwtUtil.TYPE_ADMIN, admin.getUsername(), sid);
         String refresh = jwtUtil.signRefresh(admin.getId(), JwtUtil.TYPE_ADMIN, 0, sid);
         return new TokenResponse(token, refresh, JwtUtil.TYPE_ADMIN);
     }

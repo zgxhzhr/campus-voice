@@ -9,5 +9,9 @@ public enum RiskAction {
     COMMENT_FEEDBACK,
     ADMIN_COMMENT,
     IDENTITY_BIND_FAIL,
-    IDENTITY_BIND_SUCCESS
+    IDENTITY_BIND_SUCCESS,
+    /** 管理员登录失败（按 IP 频控，防口令爆破/撞库） */
+    ADMIN_LOGIN_FAIL,
+    /** 学生邮箱验证码校验失败（按 IP/设备频控，防撞码） */
+    VERIFY_EMAIL_CODE_FAIL
 }

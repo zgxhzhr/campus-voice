@@ -1,11 +1,17 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/api/client'
+import { isStudentRedirect, safeRedirect } from '@/utils/redirect'
 import StudentLayout from '@/layouts/StudentLayout.vue'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    {
+      path: '/login',
+      name: 'student-login',
+      component: () => import('@/views/student/LoginView.vue'),
+    },
     {
       path: '/',
       component: StudentLayout,
@@ -14,6 +20,7 @@ const router = createRouter({
           path: '',
           name: 'student-submit',
           component: () => import('@/views/student/SubmitView.vue'),
+          meta: { requiresStudent: true },
         },
         {
           path: 'square',
@@ -81,20 +88,26 @@ router.beforeEach(async (to) => {
   if (to.name === 'admin-login' && auth.adminReady) {
     return { name: 'admin-queue' }
   }
+  if (to.name === 'student-login') {
+    if (auth.studentReady) {
+      return safeRedirect(to.query.redirect, '/', isStudentRedirect)
+    }
+    return true
+  }
   if (to.meta.requiresStudent && !auth.studentReady) {
-    return { name: 'student-submit', query: { needAuth: '1' } }
+    return { name: 'student-login', query: { redirect: to.fullPath } }
   }
   if (to.meta.requiresStudent) {
     try {
       await auth.loadIdentity()
     } catch (e) {
       if (e instanceof ApiError && e.code === 403 && e.message.includes('封禁')) {
-        auth.logoutStudent()
-        return { name: 'student-submit', query: { banned: '1' } }
+        await auth.logoutStudent(false)
+        return { name: 'student-login', query: { banned: '1' } }
       }
       if (e instanceof ApiError && e.code === 401) {
-        auth.logoutStudent()
-        return { name: 'student-submit', query: { needAuth: '1' } }
+        await auth.logoutStudent(false)
+        return { name: 'student-login', query: { redirect: to.fullPath } }
       }
       // 网络等临时错误不强制跳转，由目标页面自行展示错误
     }

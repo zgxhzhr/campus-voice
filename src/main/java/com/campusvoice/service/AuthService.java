@@ -41,8 +41,9 @@ public class AuthService {
     private final RiskControlService riskControlService;
     private final JwtUtil jwtUtil;
 
-    /** 发送验证码：一次性邮箱黑名单 + IP/设备频控；dev 降级模式下返回验证码明文 */
+    /** 发送验证码：邮箱归一化（大小写/空白变体视为同一邮箱）+ 一次性邮箱黑名单 + IP/设备频控；dev 降级模式下返回验证码明文 */
     public String sendCode(String email) {
+        email = MaskingService.normalizeEmail(email);
         ValidationUtil.requireEmail(email);
         if (emailBlacklistService != null && emailBlacklistService.isDisposable(email)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持一次性/临时邮箱，请使用学校或常用邮箱");
@@ -60,12 +61,20 @@ public class AuthService {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public TokenResponse verifyCode(String email, String code) {
+        email = MaskingService.normalizeEmail(email);
         ValidationUtil.requireEmail(email);
         ValidationUtil.requireCode(code);
         if (emailBlacklistService != null && emailBlacklistService.isDisposable(email)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持一次性/临时邮箱，请使用学校或常用邮箱");
         }
-        emailService.verifyCode(email, code);
+        // 验证码撞库频控：按 IP/设备统计校验失败次数（独立事务落库，不随登录事务回滚）
+        if (riskControlService != null) riskControlService.assertVerifyCodeAllowed();
+        try {
+            emailService.verifyCode(email, code);
+        } catch (BizException e) {
+            if (riskControlService != null) riskControlService.recordVerifyCodeFail();
+            throw e;
+        }
 
         String emailHash = maskingService.hashUnsalted(email);
         StudentUser user = studentMapper.selectOne(new LambdaQueryWrapper<StudentUser>()
@@ -90,9 +99,55 @@ public class AuthService {
         // 每次登录创建独立会话：多设备/多标签页各自轮转，互不踢下线
         int sessionVersion = 0;
         String sid = createSession(user.getId(), JwtUtil.TYPE_STUDENT);
-        String token = jwtUtil.sign(user.getId(), JwtUtil.TYPE_STUDENT, null);
+        String token = jwtUtil.sign(user.getId(), JwtUtil.TYPE_STUDENT, null, sid);
         String refresh = jwtUtil.signRefresh(user.getId(), JwtUtil.TYPE_STUDENT, sessionVersion, sid);
         return new TokenResponse(token, refresh, JwtUtil.TYPE_STUDENT);
+    }
+
+    /**
+     * 登出：吊销当前 access token 对应的会话（拦截器按 sid 校验，access token 立即失效，
+     * refresh token 也无法再轮转）。兼容旧版无 sid token：吊销该账号全部会话并递增版本号。
+     */
+    @Transactional(noRollbackFor = BizException.class)
+    public void logout(String token) {
+        if (token == null || token.isBlank()) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "缺少登录凭证");
+        }
+        Claims claims;
+        try {
+            claims = jwtUtil.parse(token);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "token 无效或已过期");
+        }
+        String type = jwtUtil.type(claims);
+        String realType = "REFRESH".equals(type) ? claims.get("realType", String.class) : type;
+        if (!JwtUtil.TYPE_STUDENT.equals(realType) && !JwtUtil.TYPE_ADMIN.equals(realType)) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "token 类型无效");
+        }
+        Long userId;
+        try {
+            userId = jwtUtil.userId(claims);
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "token 无效");
+        }
+        String sid = jwtUtil.sessionId(claims);
+        if (sid != null && !sid.isBlank()) {
+            authSessionMapper.revoke(sid);
+            return;
+        }
+        // 旧版 token 无 sid：吊销全部会话，并递增用户级版本让旧 refresh token 立即失效
+        authSessionMapper.revokeAll(userId, realType);
+        if (JwtUtil.TYPE_STUDENT.equals(realType)) {
+            StudentUser user = studentMapper.selectById(userId);
+            if (user != null) {
+                studentMapper.rotateTokenVersion(userId, user.getTokenVersion() == null ? 0 : user.getTokenVersion());
+            }
+        } else {
+            AdminUser admin = adminMapper.selectById(userId);
+            if (admin != null) {
+                adminMapper.rotateTokenVersion(userId, admin.getTokenVersion() == null ? 0 : admin.getTokenVersion());
+            }
+        }
     }
 
     /** 创建登录会话，返回 sessionId */
@@ -169,7 +224,7 @@ public class AuthService {
             if (authSessionMapper.rotate(sid, version) == 0) {
                 throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 已失效，请重新登录");
             }
-            String token = jwtUtil.sign(userId, JwtUtil.TYPE_STUDENT, null);
+            String token = jwtUtil.sign(userId, JwtUtil.TYPE_STUDENT, null, sid);
             String refresh = jwtUtil.signRefresh(userId, JwtUtil.TYPE_STUDENT, version + 1, sid);
             return new TokenResponse(token, refresh, JwtUtil.TYPE_STUDENT);
         }
@@ -186,7 +241,7 @@ public class AuthService {
             if (authSessionMapper.rotate(sid, version) == 0) {
                 throw new BizException(ErrorCode.UNAUTHORIZED, "refresh token 已失效，请重新登录");
             }
-            String token = jwtUtil.sign(userId, JwtUtil.TYPE_ADMIN, admin.getUsername());
+            String token = jwtUtil.sign(userId, JwtUtil.TYPE_ADMIN, admin.getUsername(), sid);
             String refresh = jwtUtil.signRefresh(userId, JwtUtil.TYPE_ADMIN, version + 1, sid);
             return new TokenResponse(token, refresh, JwtUtil.TYPE_ADMIN);
         }

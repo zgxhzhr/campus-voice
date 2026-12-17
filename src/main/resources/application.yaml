@@ -71,6 +71,13 @@ security:
   daily-submit-limit: 5
   login-max-attempts: 5
   lock-minutes: 30
+  # 管理员登录 IP 频控（与账号锁定互补，防撞库/口令喷洒）
+  admin-login-ip-limit: ${ADMIN_LOGIN_IP_LIMIT:20}
+  admin-login-ip-window-minutes: ${ADMIN_LOGIN_IP_WINDOW_MINUTES:15}
+  # 邮箱验证码校验失败频控（防 6 位验证码被撞库）
+  verify-code-fail-ip-limit: ${VERIFY_CODE_FAIL_IP_LIMIT:10}
+  verify-code-fail-device-limit: ${VERIFY_CODE_FAIL_DEVICE_LIMIT:20}
+  verify-code-fail-window-minutes: ${VERIFY_CODE_FAIL_WINDOW_MINUTES:15}
   # ---- 身份绑定 / 意见广场 / 风控 ----
   daily-urge-limit: ${DAILY_URGE_LIMIT:20}
   daily-submit-limit-per-ip: ${DAILY_SUBMIT_LIMIT_PER_IP:20}

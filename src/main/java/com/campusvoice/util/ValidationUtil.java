@@ -19,7 +19,7 @@ public final class ValidationUtil {
     }
 
     public static void requireEmail(String s) {
-        if (s == null || !s.matches("^[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+$")) {
+        if (s == null || s.length() > 254 || !s.matches("^[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+$")) {
             throw new BizException("邮箱格式不正确");
         }
     }

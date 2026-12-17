@@ -6,6 +6,7 @@ export const EP = {
   student: {
     sendCode: '/api/v1/student/auth/send-code',
     verifyCode: '/api/v1/student/auth/verify-code',
+    logout: '/api/v1/student/auth/logout',
     refreshToken: '/api/v1/student/auth/refresh-token',
     smsSendCode: '/api/v1/student/auth/sms/send-code',
     identity: '/api/v1/student/auth/identity',
@@ -25,6 +26,7 @@ export const EP = {
   },
   admin: {
     login: '/api/v1/admin/auth/login',
+    logout: '/api/v1/admin/auth/logout',
     refreshToken: '/api/v1/admin/auth/refresh-token',
     list: '/api/v1/admin/feedback',
     detail: (id: number | string) => `/api/v1/admin/feedback/${id}`,

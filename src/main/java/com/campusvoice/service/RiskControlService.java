@@ -41,6 +41,48 @@ public class RiskControlService {
     @Value("${security.daily-comment-limit-per-device:200}") private int dailyCommentPerDevice;
     @Value("${security.bind-fail-limit:5}") private int bindFailLimit;
     @Value("${security.bind-fail-window-minutes:15}") private int bindFailWindowMinutes;
+    @Value("${security.admin-login-ip-limit:20}") private int adminLoginIpLimit;
+    @Value("${security.admin-login-ip-window-minutes:15}") private int adminLoginIpWindowMinutes;
+    @Value("${security.verify-code-fail-ip-limit:10}") private int verifyCodeFailIpLimit;
+    @Value("${security.verify-code-fail-device-limit:20}") private int verifyCodeFailDeviceLimit;
+    @Value("${security.verify-code-fail-window-minutes:15}") private int verifyCodeFailWindowMinutes;
+
+    /** 管理员登录 IP 频控：窗口内失败次数达上限直接 429（与账号 5 次锁定互补，防撞库/口令喷洒） */
+    public void assertAdminLoginAllowed() {
+        String ip = RequestMetaUtil.clientIp();
+        if (ip == null) return;
+        LocalDateTime since = LocalDateTime.now().minusMinutes(adminLoginIpWindowMinutes);
+        if (logMapper.countByIp(RiskAction.ADMIN_LOGIN_FAIL.name(), ip, since) >= adminLoginIpLimit) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "登录尝试过于频繁，请稍后再试", (long) adminLoginIpWindowMinutes * 60);
+        }
+    }
+
+    /** 记录一次管理员登录失败（独立事务，不随登录业务异常回滚） */
+    public void recordAdminLoginFail() {
+        record(RiskAction.ADMIN_LOGIN_FAIL, null, null);
+    }
+
+    /** 邮箱验证码校验频控：按 IP / 设备统计失败次数，防止 6 位验证码被撞库 */
+    public void assertVerifyCodeAllowed() {
+        String action = RiskAction.VERIFY_EMAIL_CODE_FAIL.name();
+        LocalDateTime since = LocalDateTime.now().minusMinutes(verifyCodeFailWindowMinutes);
+        String ip = RequestMetaUtil.clientIp();
+        String device = RequestMetaUtil.deviceId();
+        if (ip != null && logMapper.countByIp(action, ip, since) >= verifyCodeFailIpLimit) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "验证码错误次数过多，请稍后再试", (long) verifyCodeFailWindowMinutes * 60);
+        }
+        if (device != null && logMapper.countByDevice(action, device, since) >= verifyCodeFailDeviceLimit) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "验证码错误次数过多，请稍后再试", (long) verifyCodeFailWindowMinutes * 60);
+        }
+    }
+
+    /** 记录一次邮箱验证码校验失败（独立事务，外层登录事务回滚仍落库） */
+    public void recordVerifyCodeFail() {
+        record(RiskAction.VERIFY_EMAIL_CODE_FAIL, null, null);
+    }
 
     /** 发送邮箱验证码频控：按 IP / 设备每小时 */
     public void assertEmailCodeSendAllowed() {

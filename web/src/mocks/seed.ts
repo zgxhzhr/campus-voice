@@ -272,7 +272,7 @@ export const commentStore: MockComment[] = [
   },
 ]
 
-export const ADMIN_CREDENTIALS = { username: 'admin', password: 'admin123' }
+export const ADMIN_CREDENTIALS = { username: 'admin', password: 'Campus@2026' }
 
 export const TAG_SEED = [
   { id: 1, name: '教学', color: '#3B82F6' },

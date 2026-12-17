@@ -3,6 +3,7 @@ package com.campusvoice.util;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -23,18 +24,35 @@ public class JwtUtil {
     @Value("${jwt.admin-ttl-hours:12}") private long adminTtlHours;
     @Value("${jwt.refresh-ttl-days:7}") private long refreshTtlDays;
 
+    /** 启动时强制校验签名密钥强度：HS256 至少 32 字节，拒绝空值/弱密钥（防止离线伪造 token） */
+    @PostConstruct
+    void validateSecret() {
+        if (secret == null || secret.isBlank() || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("jwt.secret（JWT_SECRET）必须配置且 UTF-8 长度不少于 32 字节");
+        }
+    }
+
     private SecretKey key() {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 签发 token；type=STUDENT/ADMIN, subject 存用户ID */
+    /** 签发 token；type=STUDENT/ADMIN, subject 存用户ID（无 sid，兼容旧调用） */
     public String sign(Long userId, String type, String username) {
+        return sign(userId, type, username, null);
+    }
+
+    /**
+     * 签发 token 并绑定会话 sid：拦截器据此实时校验会话未被登出/吊销，
+     * 使退出登录、封禁等操作对 access token 立即生效。
+     */
+    public String sign(Long userId, String type, String username, String sessionId) {
         long ttlMs = TYPE_STUDENT.equals(type)
                 ? studentTtlDays * 86400000L
                 : adminTtlHours * 3600000L;
         Map<String, Object> claims = new HashMap<>();
         claims.put("type", type);
         if (username != null) claims.put("username", username);
+        if (sessionId != null && !sessionId.isBlank()) claims.put("sid", sessionId);
         return Jwts.builder()
                 .claims(claims)
                 .subject(String.valueOf(userId))

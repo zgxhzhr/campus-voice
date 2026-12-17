@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { studentApi } from '@/api'
-import { ApiError } from '@/api/client'
 import { loadTags, tagOptions } from '@/api/labels'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, handleStudentForbidden } from '@/utils/errors'
@@ -10,7 +9,6 @@ import InlineNotice from '@/components/InlineNotice.vue'
 
 const auth = useAuthStore()
 const router = useRouter()
-const route = useRoute()
 
 const title = ref('')
 const content = ref('')
@@ -21,35 +19,15 @@ const files = ref<File[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploadNotice = ref('')
 
-const email = ref(auth.studentEmail)
-const code = ref('')
-const sending = ref(false)
-const verifying = ref(false)
-const cooldown = ref(0)
-const codeSent = ref(false)
-const devCode = ref('')
-let timer: number | undefined
-
 const titleLeft = computed(() => 100 - title.value.length)
 const formReady = computed(() => title.value.trim().length > 0 && content.value.trim().length > 0)
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024
 const MAX_IMAGES = 5
 const MAX_TOTAL_SIZE = 25 * 1024 * 1024
-const banned = computed(() => route.query.banned === '1')
 const showBindPrompt = computed(
   () => auth.studentReady && Boolean(auth.identity) && !auth.identityBound,
 )
 
-function startCooldown(seconds: number) {
-  cooldown.value = seconds
-  window.clearInterval(timer)
-  timer = window.setInterval(() => {
-    cooldown.value -= 1
-    if (cooldown.value <= 0) window.clearInterval(timer)
-  }, 1000)
-}
-
-onUnmounted(() => window.clearInterval(timer))
 onMounted(() => {
   void loadTags()
   if (auth.studentReady && !auth.identity) {
@@ -57,57 +35,9 @@ onMounted(() => {
   }
 })
 
-async function sendCode() {
-  error.value = ''
-  if (!email.value) {
-    error.value = '先填邮箱，验证码会发到这里。'
-    return
-  }
-  sending.value = true
-  try {
-    const res = await studentApi.sendCode(email.value)
-    codeSent.value = true
-    devCode.value = res.devCode || ''
-    startCooldown(res.cooldownSeconds ?? 60)
-  } catch (e) {
-    if (e instanceof ApiError && e.code === 429) {
-      startCooldown(e.retryAfter ?? 60)
-    }
-    error.value = errorMessage(e, '验证码发送失败')
-  } finally {
-    sending.value = false
-  }
-}
-
-async function verify() {
-  error.value = ''
-  if (!code.value) {
-    error.value = '填入收到的验证码。'
-    return
-  }
-  verifying.value = true
-  try {
-    const res = await studentApi.verifyCode(email.value, code.value)
-    auth.loginStudent(res.token, res.refreshToken, email.value)
-    try {
-      await auth.loadIdentity()
-    } catch {
-      // 绑定状态查询失败不阻断登录后的页面，后续操作仍由后端校验
-    }
-    code.value = ''
-    codeSent.value = false
-  } catch (e) {
-    error.value = errorMessage(e, '验证失败')
-  } finally {
-    verifying.value = false
-  }
-}
-
-function changeEmail() {
-  auth.logoutStudent()
-  codeSent.value = false
-  code.value = ''
-  devCode.value = ''
+async function switchAccount() {
+  await auth.logoutStudent()
+  await router.push({ name: 'student-login', query: { redirect: '/' } })
 }
 
 function pickFiles() {
@@ -192,10 +122,7 @@ async function submit() {
     <h1 class="display">意见箱</h1>
     <p class="lede submit__lede">30 秒说清楚，留下邮箱就能收到回音。不会记录你的姓名和学号。</p>
 
-    <InlineNotice v-if="banned" tone="error" class="submit__notice">
-      账号已被封禁，请联系管理员。
-    </InlineNotice>
-    <InlineNotice v-else-if="showBindPrompt" tone="warn" class="submit__notice">
+    <InlineNotice v-if="showBindPrompt" tone="warn" class="submit__notice">
       提交前需完成身份绑定（学号/姓名/手机）。
       <RouterLink :to="{ name: 'student-bind', query: { redirect: '/' } }">去绑定</RouterLink>
     </InlineNotice>
@@ -273,26 +200,14 @@ async function submit() {
       <hr class="rule" />
 
       <div class="field">
-        <span class="field-label">邮箱（只用于接收回复）</span>
-        <div v-if="auth.studentReady" class="verified">
-          <span>{{ auth.studentEmail }}</span>
-          <button class="btn btn-sm" type="button" @click="changeEmail">换一个</button>
+        <span class="field-label">当前登录邮箱</span>
+        <div class="verified">
+          <span>{{ auth.studentEmail || '已验证邮箱' }}</span>
+          <button class="btn btn-sm" type="button" :disabled="pending" @click="switchAccount">
+            切换账号
+          </button>
         </div>
-        <template v-else>
-          <div class="verify-row">
-            <input v-model="email" type="email" class="input" placeholder="you@example.edu" />
-            <button class="btn" type="button" :disabled="sending || cooldown > 0" @click="sendCode">
-              {{ cooldown > 0 ? `${cooldown} 秒` : sending ? '发送中…' : '获取验证码' }}
-            </button>
-          </div>
-          <div v-if="codeSent" class="verify-row verify-row--code">
-            <input v-model="code" class="input" inputmode="numeric" placeholder="6 位验证码" />
-            <button class="btn" type="button" :disabled="verifying" @click="verify">
-              {{ verifying ? '验证中…' : '验证' }}
-            </button>
-          </div>
-          <p v-if="devCode" class="faint submit__hint">开发环境验证码：{{ devCode }}</p>
-        </template>
+        <p class="faint submit__hint">回复通知会发送到该邮箱，不会公开展示；如需更换请退出后重新验证。</p>
       </div>
 
       <InlineNotice v-if="error" tone="error">{{ error }}</InlineNotice>
@@ -348,20 +263,6 @@ async function submit() {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--paper-raised);
-}
-
-.verify-row {
-  display: flex;
-  gap: var(--sp-2);
-}
-
-.verify-row .input {
-  flex: 1;
-  min-width: 0;
-}
-
-.verify-row--code {
-  margin-top: var(--sp-2);
 }
 
 .verified {

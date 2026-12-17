@@ -27,8 +27,10 @@ function ok<T>(data: T) {
   return HttpResponse.json({ code: 0, message: 'ok', data, timestamp: Date.now() })
 }
 
-function bizFail(code: number, message: string) {
-  return HttpResponse.json({ code, message, data: null, timestamp: Date.now() }, { status: code })
+function bizFail(code: number, message: string, retryAfter?: number) {
+  const init: ResponseInit = { status: code }
+  if (retryAfter) init.headers = { 'Retry-After': String(retryAfter) }
+  return HttpResponse.json({ code, message, data: null, timestamp: Date.now() }, init)
 }
 
 function authorized(request: Request, realm: 'student' | 'admin'): boolean {
@@ -67,6 +69,16 @@ function pageResult<T>(rows: T[], url: URL) {
 }
 
 const INTERACTABLE: FeedbackStatus[] = ['PENDING', 'HANDLING', 'REPLIED']
+
+// 登录安全演示状态：连续失败触发 429 + Retry-After（与后端一致，便于前端验证倒计时交互）
+let mockVerifyFails = 0
+let mockVerifyLockedUntil = 0
+let mockAdminLoginFails = 0
+let mockAdminLockedUntil = 0
+
+function lockRemainingSeconds(lockedUntil: number): number {
+  return Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000))
+}
 const SQUARE_STATUSES: FeedbackStatus[] = ['PENDING', 'HANDLING', 'REPLIED', 'CLOSED', 'PUBLICITY']
 
 const ALLOWED_TRANSITIONS: Record<FeedbackStatus, FeedbackStatus[]> = {
@@ -136,15 +148,39 @@ export const handlers = [
   mswHttp.post('/api/v1/student/auth/send-code', async ({ request }) => {
     await delay(400)
     const body = (await request.json()) as { email?: string }
-    if (!body.email || !/^\S+@\S+\.\S+$/.test(body.email)) return bizFail(400, '邮箱格式不正确')
+    const email = (body.email || '').trim().toLowerCase()
+    if (!email || !/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email)) return bizFail(400, '邮箱格式不正确')
     return ok({ sent: true, cooldownSeconds: 60, devCode: '123456' })
   }),
 
   mswHttp.post('/api/v1/student/auth/verify-code', async ({ request }) => {
     await delay(500)
     const body = (await request.json()) as { email?: string; code?: string }
-    if (body.code !== '123456') return bizFail(401, '验证码不正确，开发环境请填 123456')
+    const email = (body.email || '').trim().toLowerCase()
+    const code = (body.code || '').trim()
+    if (!email || !/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email)) return bizFail(400, '邮箱格式不正确')
+    const now = Date.now()
+    if (now < mockVerifyLockedUntil) {
+      return bizFail(429, '验证码错误次数过多，请稍后再试', lockRemainingSeconds(mockVerifyLockedUntil))
+    }
+    if (!/^\d{6}$/.test(code)) return bizFail(400, '验证码必须是 6 位数字')
+    if (code !== '123456') {
+      mockVerifyFails += 1
+      if (mockVerifyFails >= 5) {
+        mockVerifyFails = 0
+        mockVerifyLockedUntil = now + 60_000
+        return bizFail(429, '验证码错误次数过多，验证码已作废，请重新获取', 60)
+      }
+      return bizFail(400, '验证码错误')
+    }
+    mockVerifyFails = 0
     return ok(tokens('student'))
+  }),
+
+  mswHttp.post('/api/v1/student/auth/logout', async ({ request }) => {
+    await delay(150)
+    if (!authorized(request, 'student')) return bizFail(401, '登录已失效，请重新登录')
+    return ok(null)
   }),
 
   mswHttp.post('/api/v1/student/auth/refresh-token', async ({ request }) => {
@@ -430,14 +466,34 @@ export const handlers = [
   // ---------- 管理端认证 ----------
   mswHttp.post('/api/v1/admin/auth/login', async ({ request }) => {
     await delay(500)
-    const body = (await request.json()) as { username: string; password: string }
-    if (
-      body.username !== ADMIN_CREDENTIALS.username ||
-      body.password !== ADMIN_CREDENTIALS.password
-    ) {
-      return bizFail(401, '账号或密码不正确')
+    const body = (await request.json()) as { username?: string; password?: string }
+    const username = (body.username || '').trim()
+    const password = body.password || ''
+    const now = Date.now()
+    if (now < mockAdminLockedUntil) {
+      return bizFail(429, '登录尝试过于频繁，请稍后再试', lockRemainingSeconds(mockAdminLockedUntil))
     }
+    if (!username || !password) return bizFail(400, '账号和密码必填')
+    if (username.length > 64 || new TextEncoder().encode(password).length > 72) {
+      return bizFail(400, '输入超出长度限制')
+    }
+    if (username !== ADMIN_CREDENTIALS.username || password !== ADMIN_CREDENTIALS.password) {
+      mockAdminLoginFails += 1
+      if (mockAdminLoginFails >= 5) {
+        mockAdminLoginFails = 0
+        mockAdminLockedUntil = now + 60_000
+        return bizFail(429, '登录尝试过于频繁，请稍后再试', 60)
+      }
+      return bizFail(401, '账号或密码错误')
+    }
+    mockAdminLoginFails = 0
     return ok(tokens('admin'))
+  }),
+
+  mswHttp.post('/api/v1/admin/auth/logout', async ({ request }) => {
+    await delay(150)
+    if (!authorized(request, 'admin')) return bizFail(401, '登录已失效，请重新登录')
+    return ok(null)
   }),
 
   mswHttp.post('/api/v1/admin/auth/refresh-token', async ({ request }) => {

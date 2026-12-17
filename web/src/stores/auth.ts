@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { clearTokens, getToken, setTokens } from '@/api/client'
-import { studentApi } from '@/api'
+import { adminApi, studentApi } from '@/api'
 import type { IdentityBinding } from '@/api/types'
 
 const EMAIL_KEY = 'cv.student.email'
@@ -64,7 +64,16 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.setItem(EMAIL_KEY, email)
   }
 
-  function logoutStudent() {
+  /** 学生登出：先通知服务端吊销会话（access/refresh 立即失效），失败也清理本地登录态 */
+  async function logoutStudent(notifyServer = true) {
+    const token = studentToken.value
+    if (notifyServer && token) {
+      try {
+        await studentApi.logout()
+      } catch {
+        // 网络不可用或 token 已失效时本地登出仍需完成
+      }
+    }
     clearTokens('student')
     studentToken.value = null
     identity.value = null
@@ -78,7 +87,16 @@ export const useAuthStore = defineStore('auth', () => {
     adminToken.value = token
   }
 
-  function logoutAdmin() {
+  /** 管理员登出：服务端吊销当前会话后再清理本地 token */
+  async function logoutAdmin(notifyServer = true) {
+    const token = adminToken.value
+    if (notifyServer && token) {
+      try {
+        await adminApi.logout()
+      } catch {
+        // 本地登出为主
+      }
+    }
     clearTokens('admin')
     adminToken.value = null
   }

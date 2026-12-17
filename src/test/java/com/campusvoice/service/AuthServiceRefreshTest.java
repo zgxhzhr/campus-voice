@@ -192,6 +192,40 @@ class AuthServiceRefreshTest {
     }
 
     @Test
+    void verifyCodeAppliesRateLimitNormalizesEmailAndRecordsFailures() {
+        when(emailBlacklistService.isDisposable("student@example.edu.cn")).thenReturn(false);
+        doThrow(new BizException(ErrorCode.BAD_REQUEST, "验证码错误"))
+                .when(emailService).verifyCode("student@example.edu.cn", "000000");
+
+        BizException ex = assertThrows(BizException.class,
+                () -> authService.verifyCode("  Student@Example.edu.cn ", "000000"));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.getCode());
+        verify(riskControlService).assertVerifyCodeAllowed();
+        verify(emailService).verifyCode("student@example.edu.cn", "000000");
+        verify(riskControlService).recordVerifyCodeFail();
+        verify(studentMapper, never()).selectOne(any());
+    }
+
+    @Test
+    void logoutRevokesCurrentSessionOrAllLegacySessions() {
+        String access = jwtUtil.sign(7L, JwtUtil.TYPE_STUDENT, null, "sess-1");
+        authService.logout(access);
+        verify(authSessionMapper).revoke("sess-1");
+
+        String legacy = jwtUtil.sign(7L, JwtUtil.TYPE_STUDENT, null);
+        StudentUser user = new StudentUser();
+        user.setId(7L);
+        user.setTokenVersion(2);
+        when(studentMapper.selectById(7L)).thenReturn(user);
+        authService.logout(legacy);
+        verify(authSessionMapper).revokeAll(7L, JwtUtil.TYPE_STUDENT);
+        verify(studentMapper).rotateTokenVersion(7L, 2);
+
+        BizException invalid = assertThrows(BizException.class, () -> authService.logout("not-a-jwt"));
+        assertEquals(ErrorCode.UNAUTHORIZED, invalid.getCode());
+    }
+
+    @Test
     void sendCodeRejectsDisposableEmailBeforeSending() {
         when(emailBlacklistService.isDisposable("a@mailinator.com")).thenReturn(true);
         BizException e = assertThrows(BizException.class, () -> authService.sendCode("a@mailinator.com"));

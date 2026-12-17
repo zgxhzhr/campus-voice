@@ -69,9 +69,18 @@ class AuthPersistenceIntegrationTest {
                 "revoked TINYINT DEFAULT 0, " +
                 "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, " +
                 "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+        jdbc.execute("CREATE TABLE IF NOT EXISTS risk_action_log (" +
+                "id BIGINT AUTO_INCREMENT PRIMARY KEY, " +
+                "action VARCHAR(32) NOT NULL, " +
+                "student_id BIGINT NULL, " +
+                "ip VARCHAR(64) NULL, " +
+                "device_id VARCHAR(128) NULL, " +
+                "detail VARCHAR(128) NULL, " +
+                "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
         jdbc.update("DELETE FROM admin_user");
         jdbc.update("DELETE FROM email_code");
         jdbc.update("DELETE FROM auth_session");
+        jdbc.update("DELETE FROM risk_action_log");
     }
 
     @Test

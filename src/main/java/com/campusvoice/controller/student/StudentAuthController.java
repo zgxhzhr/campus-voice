@@ -45,4 +45,13 @@ public class StudentAuthController {
     public ApiResponse<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest req) {
         return ApiResponse.ok(authService.refresh(req.getRefreshToken(), JwtUtil.TYPE_STUDENT));
     }
+
+    /** 退出登录：吊销当前会话，access/refresh token 立即失效 */
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(@RequestHeader("Authorization") String authorization) {
+        String token = authorization == null ? null
+                : (authorization.startsWith("Bearer ") ? authorization.substring(7).trim() : authorization.trim());
+        authService.logout(token);
+        return ApiResponse.ok(null);
+    }
 }

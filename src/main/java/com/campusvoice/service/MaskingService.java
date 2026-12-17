@@ -104,6 +104,12 @@ public class MaskingService {
         return hash((kind == null ? "" : kind) + ":" + normalizedValue, perUserSalt);
     }
 
+    /** 归一化邮箱：NFKC、去首尾空白、转小写（防止大小写变体绕过冷却/频控或重复建号） */
+    public static String normalizeEmail(String raw) {
+        if (raw == null) return null;
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC).trim().toLowerCase(Locale.ROOT);
+    }
+
     /** 归一化学号：NFKC、去空白、转大写 */
     public static String normalizeStudentNo(String raw) {
         if (raw == null) return null;

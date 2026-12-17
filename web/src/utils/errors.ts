@@ -17,7 +17,7 @@ export function errorMessage(e: unknown, fallback = '操作失败'): string {
 /**
  * 学生端 403 统一引导：
  * - 未完成身份绑定 → 跳绑定页并带 redirect；
- * - 账号被封禁 → 清本地 token、登出并回提交页带 banned=1。
+ * - 账号被封禁 → 清本地 token、登出并回登录页带 banned=1。
  * 注意：403 不会触发 401 的自动续期/清 token 逻辑（client.ts 中仅在 401 时处理）。
  */
 export function handleStudentForbidden(e: unknown, router: Router): boolean {
@@ -31,8 +31,8 @@ export function handleStudentForbidden(e: unknown, router: Router): boolean {
     return true
   }
   if (msg.includes('封禁')) {
-    useAuthStore().logoutStudent()
-    void router.push({ name: 'student-submit', query: { banned: '1' } })
+    void useAuthStore().logoutStudent(false)
+    void router.push({ name: 'student-login', query: { banned: '1' } })
     return true
   }
   return false

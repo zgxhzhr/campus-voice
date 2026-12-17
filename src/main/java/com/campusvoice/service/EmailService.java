@@ -57,7 +57,7 @@ public class EmailService {
 
     /** 发送验证码；仅 dev profile 且显式开启时返回验证码明文（前端开发展示用），否则返回 null */
     public String sendVerifyCode(String email) {
-        String emailHash = maskingService.hashUnsalted(email);
+        String emailHash = maskingService.hashUnsalted(MaskingService.normalizeEmail(email));
 
         // 冷却：查最近一条验证码
         EmailCode recent = emailCodeMapper.selectOne(new LambdaQueryWrapper<EmailCode>()
@@ -99,7 +99,7 @@ public class EmailService {
     /** 校验验证码（ttl 分钟有效、一次性）。独立事务提交作废状态，业务异常不回滚。 */
     @Transactional(propagation = Propagation.REQUIRES_NEW, noRollbackFor = BizException.class)
     public void verifyCode(String email, String code) {
-        String emailHash = maskingService.hashUnsalted(email);
+        String emailHash = maskingService.hashUnsalted(MaskingService.normalizeEmail(email));
         EmailCode row = emailCodeMapper.selectOne(new LambdaQueryWrapper<EmailCode>()
                 .eq(EmailCode::getEmailHash, emailHash)
                 .eq(EmailCode::getUsed, false)

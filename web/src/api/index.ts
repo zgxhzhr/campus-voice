@@ -31,6 +31,8 @@ export const studentApi = {
   verifyCode: (email: string, code: string) =>
     studentHttp.post<TokenResult>(EP.student.verifyCode, { email, code }),
 
+  logout: () => studentHttp.post<null>(EP.student.logout),
+
   identity: () => studentHttp.get<IdentityBinding>(EP.student.identity),
 
   sendSmsCode: (phone: string) =>
@@ -88,6 +90,8 @@ export const studentApi = {
 export const adminApi = {
   login: (username: string, password: string) =>
     adminHttp.post<TokenResult>(EP.admin.login, { username, password }),
+
+  logout: () => adminHttp.post<null>(EP.admin.logout),
 
   list: (query: AdminFeedbackQuery) =>
     adminHttp.get<PageResult<Feedback>>(EP.admin.list, { ...query }),

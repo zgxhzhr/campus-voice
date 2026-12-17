@@ -35,4 +35,16 @@ public class AdminAuthController {
     public ApiResponse<TokenResponse> refresh(@Valid @RequestBody RefreshTokenRequest req) {
         return ApiResponse.ok(authService.refresh(req.getRefreshToken(), JwtUtil.TYPE_ADMIN));
     }
+
+    /** 退出登录：吊销当前会话，access/refresh token 立即失效 */
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(@RequestHeader("Authorization") String authorization) {
+        authService.logout(stripBearer(authorization));
+        return ApiResponse.ok(null);
+    }
+
+    private static String stripBearer(String authorization) {
+        if (authorization == null) return null;
+        return authorization.startsWith("Bearer ") ? authorization.substring(7).trim() : authorization.trim();
+    }
 }

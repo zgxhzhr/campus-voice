@@ -635,6 +635,7 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/student/auth/send-code` | ❌ | 发送邮箱验证码 |
 | POST | `/api/v1/student/auth/verify-code` | ❌ | 验证后返回匿名 token |
 | POST | `/api/v1/student/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅学生域） |
+| POST | `/api/v1/student/auth/logout` | ✅ | 退出登录：吊销当前会话，access/refresh 立即失效 |
 | POST | `/api/v1/student/feedback` | ✅ | 提交意见（JSON；图片走独立上传接口） |
 | GET  | `/api/v1/student/feedback/mine` | ✅ | 我的意见列表 |
 | GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（本人或广场公开展示中的意见，含 `images` 数组） |
@@ -663,6 +664,7 @@ Controller → Service → AiService.classify()
 |---|---|---|---|
 | POST | `/api/v1/admin/auth/login` | ❌ | 管理员登录 |
 | POST | `/api/v1/admin/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅管理员域） |
+| POST | `/api/v1/admin/auth/logout` | ✅ | 退出登录：吊销当前会话，access/refresh 立即失效 |
 | GET  | `/api/v1/admin/feedback` | ✅ | 意见列表（支持筛选） |
 | GET  | `/api/v1/admin/feedback/{id}` | ✅ | 意见详情（含 `images` 数组） |
 | GET  | `/api/v1/admin/feedback/{id}/replies` | ✅ | 回复历史 |

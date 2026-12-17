@@ -2,9 +2,11 @@ package com.campusvoice;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.campusvoice.entity.AdminUser;
+import com.campusvoice.entity.AuthSession;
 import com.campusvoice.entity.EmailCode;
 import com.campusvoice.entity.Feedback;
 import com.campusvoice.mapper.AdminUserMapper;
+import com.campusvoice.mapper.AuthSessionMapper;
 import com.campusvoice.mapper.AiAuditLogMapper;
 import com.campusvoice.mapper.EmailCodeMapper;
 import com.campusvoice.mapper.FeedbackImageMapper;
@@ -36,6 +38,7 @@ import java.util.List;
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -60,6 +63,7 @@ class HttpStatusContractTest {
     @Autowired private JwtUtil jwtUtil;
 
     @MockitoBean private AdminUserMapper adminUserMapper;
+    @MockitoBean private AuthSessionMapper authSessionMapper;
     @MockitoBean private AiAuditLogMapper aiAuditLogMapper;
     @MockitoBean private EmailCodeMapper emailCodeMapper;
     @MockitoBean private FeedbackImageMapper feedbackImageMapper;
@@ -176,6 +180,45 @@ class HttpStatusContractTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"))
                 .andExpect(jsonPath("$.code").value(429));
+    }
+
+    @Test
+    void logoutRevokesSessionAndRevokedSessionTokenRejected() throws Exception {
+        String sid = "sid-logout-contract";
+        AuthSession active = new AuthSession();
+        active.setSessionId(sid);
+        active.setUserId(7L);
+        active.setUserType(JwtUtil.TYPE_STUDENT);
+        active.setTokenVersion(0);
+        active.setExpiresAt(LocalDateTime.now().plusDays(1));
+        active.setRevoked(false);
+        when(authSessionMapper.selectBySessionId(sid)).thenReturn(active);
+        String token = jwtUtil.sign(7L, JwtUtil.TYPE_STUDENT, null, sid);
+
+        mockMvc.perform(post("/api/v1/student/auth/logout")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value(0));
+        verify(authSessionMapper).revoke(sid);
+
+        // 会话被吊销后，携带同一 sid 的 access token 立即 401（不等自然过期）
+        active.setRevoked(true);
+        mockMvc.perform(get("/api/v1/student/feedback/mine")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
+    void adminLoginRejectsOversizedPasswordInput() throws Exception {
+        String body = "{\"username\":\"admin\",\"password\":\"" + "a".repeat(73) + "\"}";
+        mockMvc.perform(post("/api/v1/admin/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
     }
 
     @Test

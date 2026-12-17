@@ -10,12 +10,16 @@ const router = useRouter()
 
 /** 刷新 token 也失败时，把界面拉回登录态，而不是停在一堆报错上 */
 function onExpired() {
-  if (route.path.startsWith('/admin')) {
-    auth.logoutAdmin()
-    void router.replace({ name: 'admin-login' })
+  if (route.path.startsWith('/admin') && route.name !== 'admin-login') {
+    void auth.logoutAdmin(false)
+    void router.replace({ name: 'admin-login', query: { redirect: route.fullPath } })
     return
   }
-  auth.logoutStudent()
+  if (route.name !== 'student-login') {
+    const from = route.fullPath
+    void auth.logoutStudent(false)
+    void router.replace({ name: 'student-login', query: { redirect: from } })
+  }
 }
 
 onMounted(() => {

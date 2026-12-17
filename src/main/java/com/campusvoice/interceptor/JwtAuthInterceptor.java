@@ -1,10 +1,12 @@
 package com.campusvoice.interceptor;
 
 import com.campusvoice.entity.AdminUser;
+import com.campusvoice.entity.AuthSession;
 import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.entity.StudentUser;
 import com.campusvoice.mapper.AdminUserMapper;
+import com.campusvoice.mapper.AuthSessionMapper;
 import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
 import io.jsonwebtoken.Claims;
@@ -23,6 +25,7 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
     private final JwtUtil jwtUtil;
     private final AdminUserMapper adminMapper;
     private final StudentUserMapper studentUserMapper;
+    private final AuthSessionMapper authSessionMapper;
 
     @Override
     public boolean preHandle(HttpServletRequest req, HttpServletResponse resp, Object handler) {
@@ -50,6 +53,19 @@ public class JwtAuthInterceptor implements HandlerInterceptor {
             throw new BizException(ErrorCode.FORBIDDEN, "无权限访问学生端接口");
         }
         Long userId = jwtUtil.userId(claims);
+        // access token 携带 sid 时实时校验会话状态：退出登录/封禁/强制下线的会话立即失效（不必等 token 自然过期）
+        String sid = jwtUtil.sessionId(claims);
+        if (sid != null && !sid.isBlank() && authSessionMapper != null) {
+            AuthSession session = authSessionMapper.selectBySessionId(sid);
+            if (session == null
+                    || Boolean.TRUE.equals(session.getRevoked())
+                    || !userId.equals(session.getUserId())
+                    || !type.equals(session.getUserType())
+                    || session.getExpiresAt() == null
+                    || !session.getExpiresAt().isAfter(LocalDateTime.now())) {
+                throw new BizException(ErrorCode.UNAUTHORIZED, "登录已失效，请重新登录");
+            }
+        }
         // 管理员 access token 吊销兜底：账号已删除/锁定（含旧弱口令停用、异常锁定）立即失效，不必等 12 小时过期
         if (JwtUtil.TYPE_STUDENT.equals(type) && studentUserMapper != null) {
             StudentUser student = studentUserMapper.selectById(userId);
