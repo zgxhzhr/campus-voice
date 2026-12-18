@@ -35,6 +35,50 @@ export function clearTokens(realm: Realm): void {
   localStorage.removeItem(REFRESH_KEY[realm])
 }
 
+function isMockMode(): boolean {
+  return Boolean(import.meta.env.DEV) && import.meta.env.VITE_USE_MOCK !== 'false'
+}
+
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  try {
+    const parts = token.split('.')
+    if (parts.length < 2) return null
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')
+    return JSON.parse(atob(padded)) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 启动/进入页面前校验本地 access token 是否仍可用：
+ * - mock 模式校验收到的模拟 token 前缀（清掉混入的真实 JWT 或旧格式 token）；
+ * - 真实模式解析 JWT exp/type，提前清理已过期或域不匹配的 token，避免带着失效 token 连续打出 401。
+ */
+export function isTokenUsable(realm: Realm, token: string | null): boolean {
+  if (!token) return false
+  if (isMockMode()) return token.startsWith(`${realm}-`)
+  const payload = decodeJwtPayload(token)
+  if (!payload) return false
+  const expectedType = realm === 'student' ? 'STUDENT' : 'ADMIN'
+  if (payload.type !== expectedType) return false
+  const exp = Number(payload.exp)
+  return Number.isFinite(exp) && exp * 1000 > Date.now() + 5000
+}
+
+/** refresh token 是否值得发起续期（避免明显失效/跨模式 token 也去请求 refresh-token 产生 401） */
+export function isRefreshTokenUsable(realm: Realm, token: string | null): boolean {
+  if (!token) return false
+  if (isMockMode()) return token.startsWith(`${realm}-refresh-`)
+  const payload = decodeJwtPayload(token)
+  if (!payload || payload.type !== 'REFRESH') return false
+  const expectedType = realm === 'student' ? 'STUDENT' : 'ADMIN'
+  if (payload.realType !== expectedType) return false
+  const exp = Number(payload.exp)
+  return Number.isFinite(exp) && exp * 1000 > Date.now() + 5000
+}
+
 export class ApiError extends Error {
   code: number
   retryAfter?: number
@@ -66,7 +110,7 @@ function notifyExpired() {
 /** 登录/验证码/刷新等认证接口本身不参与自动续期，避免密码错误(401)被当作 token 过期覆盖提示 */
 function isAuthRequest(url?: string): boolean {
   if (!url) return false
-  return /\/auth\/(login|send-code|verify-code|refresh-token)$/.test(url)
+  return /\/auth\/(login(\/code(\/send)?|\/password)?|send-code|verify-code|refresh-token)$/.test(url)
 }
 
 /** 同一 realm 的并发 401 只发一次 refresh */
@@ -78,6 +122,7 @@ async function refresh(realm: Realm): Promise<string> {
 
   const refreshToken = getRefreshToken(realm)
   if (!refreshToken) throw new ApiError('没有可用的刷新令牌', 401)
+  if (!isRefreshTokenUsable(realm, refreshToken)) throw new ApiError('登录已过期，请重新登录', 401)
 
   const task = (async () => {
     const res = await axios.post<ApiResult<TokenResult>>(
@@ -129,7 +174,7 @@ async function request<T>(
     const retryAfter = parseRetryAfter(e.response.headers)
 
     if (status === 401 && !authRequest) {
-      if (!retried && getRefreshToken(realm)) {
+      if (!retried && isRefreshTokenUsable(realm, getRefreshToken(realm))) {
         let fresh: string | null = null
         try {
           fresh = await refresh(realm)
@@ -158,7 +203,7 @@ async function request<T>(
 
   // 兼容 mock/旧后端仍以 HTTP 200 + body.code 表达错误的情况
   if (body.code === 401 && !authRequest) {
-    if (!retried && getRefreshToken(realm)) {
+    if (!retried && isRefreshTokenUsable(realm, getRefreshToken(realm))) {
       let fresh: string | null = null
       try {
         fresh = await refresh(realm)

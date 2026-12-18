@@ -79,6 +79,96 @@ let mockAdminLockedUntil = 0
 function lockRemainingSeconds(lockedUntil: number): number {
   return Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000))
 }
+
+// ---- 演示账号状态（v1.3：手机号/邮箱 + 密码/验证码登录、换绑邮箱）----
+interface MockAccountState {
+  email: string
+  phone: string
+  password: string
+}
+const MOCK_ACCOUNT_KEY = 'cv.mock.account.v1'
+const DEFAULT_MOCK_ACCOUNT: MockAccountState = {
+  email: 'student@example.edu.cn',
+  phone: '',
+  password: '',
+}
+
+function loadMockAccount(): MockAccountState {
+  try {
+    const raw = localStorage.getItem(MOCK_ACCOUNT_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<MockAccountState>
+      return {
+        email: typeof parsed.email === 'string' ? parsed.email : '',
+        phone: typeof parsed.phone === 'string' ? parsed.phone : '',
+        password: typeof parsed.password === 'string' ? parsed.password : '',
+      }
+    }
+  } catch {
+    // 忽略损坏的演示数据，回退默认账号
+  }
+  return { ...DEFAULT_MOCK_ACCOUNT }
+}
+
+function saveMockAccount(state: MockAccountState) {
+  localStorage.setItem(MOCK_ACCOUNT_KEY, JSON.stringify(state))
+}
+
+function normalizeMockIdentifier(raw: string): { kind: 'phone' | 'email'; value: string } | null {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return null
+  if (/^[+]?[0-9\s\-()]{5,20}$/.test(trimmed)) {
+    let s = trimmed.replace(/[\s\-()]/g, '')
+    if (s.startsWith('+86')) s = s.slice(3)
+    else if (s.startsWith('86') && s.length === 13) s = s.slice(2)
+    return /^1[3-9]\d{9}$/.test(s) ? { kind: 'phone', value: s } : null
+  }
+  const email = trimmed.toLowerCase()
+  return email.length <= 254 && /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email)
+    ? { kind: 'email', value: email }
+    : null
+}
+
+function maskEmail(email: string): string {
+  const at = email.indexOf('@')
+  if (at <= 0) return email
+  return `${email[0]}***${email.slice(at)}`
+}
+
+function maskPhone(phone: string): string {
+  return phone.length >= 7 ? `${phone.slice(0, 3)}****${phone.slice(-4)}` : phone
+}
+
+function mockAccountVO(state: MockAccountState) {
+  return {
+    hasEmail: Boolean(state.email),
+    emailMasked: state.email ? maskEmail(state.email) : null,
+    hasPhone: Boolean(state.phone),
+    phoneMasked: state.phone ? maskPhone(state.phone) : null,
+    hasPassword: Boolean(state.password),
+  }
+}
+
+/** 模拟不同标识对应独立账号：切换手机号/邮箱时重置该演示账号状态 */
+function applyMockLogin(id: { kind: 'phone' | 'email'; value: string }): MockAccountState {
+  const state = loadMockAccount()
+  if (id.kind === 'phone') {
+    if (state.phone !== id.value) {
+      state.phone = id.value
+      state.email = ''
+      state.password = ''
+    }
+  } else if (state.email !== id.value) {
+    state.email = id.value
+    state.phone = ''
+    state.password = ''
+  }
+  saveMockAccount(state)
+  return state
+}
+
+let mockStudentPasswordFails = 0
+let mockStudentPasswordLockedUntil = 0
 const SQUARE_STATUSES: FeedbackStatus[] = ['PENDING', 'HANDLING', 'REPLIED', 'CLOSED', 'PUBLICITY']
 
 const ALLOWED_TRANSITIONS: Record<FeedbackStatus, FeedbackStatus[]> = {
@@ -174,7 +264,137 @@ export const handlers = [
       return bizFail(400, '验证码错误')
     }
     mockVerifyFails = 0
+    applyMockLogin({ kind: 'email', value: email })
     return ok(tokens('student'))
+  }),
+
+  // ---------- v1.3 手机号/邮箱 + 验证码/密码登录 ----------
+  mswHttp.post('/api/v1/student/auth/login/code/send', async ({ request }) => {
+    await delay(400)
+    const body = (await request.json()) as { identifier?: string }
+    const id = normalizeMockIdentifier(body.identifier || '')
+    if (!id) return bizFail(400, '请输入正确的手机号或邮箱')
+    return ok({
+      sent: true,
+      cooldownSeconds: 60,
+      channel: id.kind === 'phone' ? 'sms' : 'email',
+      devCode: '123456',
+    })
+  }),
+
+  mswHttp.post('/api/v1/student/auth/login/code', async ({ request }) => {
+    await delay(500)
+    const body = (await request.json()) as { identifier?: string; code?: string }
+    const id = normalizeMockIdentifier(body.identifier || '')
+    if (!id) return bizFail(400, '请输入正确的手机号或邮箱')
+    const now = Date.now()
+    if (now < mockVerifyLockedUntil) {
+      return bizFail(429, '验证码错误次数过多，请稍后再试', lockRemainingSeconds(mockVerifyLockedUntil))
+    }
+    const code = (body.code || '').trim()
+    if (!/^\d{6}$/.test(code)) return bizFail(400, '验证码必须是 6 位数字')
+    if (code !== '123456') {
+      mockVerifyFails += 1
+      if (mockVerifyFails >= 5) {
+        mockVerifyFails = 0
+        mockVerifyLockedUntil = now + 60_000
+        return bizFail(429, '验证码错误次数过多，验证码已作废，请重新获取', 60)
+      }
+      return bizFail(400, '验证码错误')
+    }
+    mockVerifyFails = 0
+    applyMockLogin(id)
+    return ok(tokens('student'))
+  }),
+
+  mswHttp.post('/api/v1/student/auth/login/password', async ({ request }) => {
+    await delay(500)
+    const body = (await request.json()) as { identifier?: string; password?: string }
+    const id = normalizeMockIdentifier(body.identifier || '')
+    if (!id) return bizFail(400, '请输入正确的手机号或邮箱')
+    const password = body.password || ''
+    if (!password) return bizFail(401, '账号或密码错误')
+    const now = Date.now()
+    if (now < mockStudentPasswordLockedUntil) {
+      return bizFail(
+        429,
+        '登录尝试过于频繁，请稍后再试',
+        lockRemainingSeconds(mockStudentPasswordLockedUntil),
+      )
+    }
+    const encodeBytes = (value: string) => new TextEncoder().encode(value).length
+    const state = loadMockAccount()
+    const identifierMatched =
+      id.kind === 'phone' ? state.phone === id.value : state.email === id.value
+    const failed =
+      encodeBytes(password) > 72 || !identifierMatched || !state.password || state.password !== password
+    if (failed) {
+      mockStudentPasswordFails += 1
+      if (mockStudentPasswordFails >= 5) {
+        mockStudentPasswordFails = 0
+        mockStudentPasswordLockedUntil = now + 60_000
+        return bizFail(429, '登录尝试过于频繁，请稍后再试', 60)
+      }
+      return bizFail(401, '账号或密码错误')
+    }
+    mockStudentPasswordFails = 0
+    saveMockAccount(state)
+    return ok(tokens('student'))
+  }),
+
+  mswHttp.get('/api/v1/student/auth/account', async ({ request }) => {
+    await delay(200)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    return ok(mockAccountVO(loadMockAccount()))
+  }),
+
+  mswHttp.post('/api/v1/student/auth/password', async ({ request }) => {
+    await delay(350)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const body = (await request.json()) as { oldPassword?: string; newPassword?: string }
+    const newPassword = body.newPassword || ''
+    if (newPassword.length < 8 || newPassword.length > 64) {
+      return bizFail(400, '密码需为 8-64 位，且同时包含字母和数字')
+    }
+    if (new TextEncoder().encode(newPassword).length > 72) {
+      return bizFail(400, '密码过长（UTF-8 编码不超过 72 字节）')
+    }
+    if (!/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      return bizFail(400, '密码需同时包含字母和数字')
+    }
+    const state = loadMockAccount()
+    if (state.password) {
+      if (!body.oldPassword) return bizFail(400, '请输入当前登录密码')
+      if (body.oldPassword !== state.password) return bizFail(400, '当前登录密码不正确')
+    }
+    state.password = newPassword
+    saveMockAccount(state)
+    return ok(mockAccountVO(state))
+  }),
+
+  mswHttp.post('/api/v1/student/auth/email/send-code', async ({ request }) => {
+    await delay(350)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const body = (await request.json()) as { email?: string }
+    const email = (body.email || '').trim().toLowerCase()
+    if (!/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email)) return bizFail(400, '邮箱格式不正确')
+    const state = loadMockAccount()
+    if (state.email === email) return bizFail(400, '新邮箱不能与当前邮箱相同')
+    return ok({ sent: true, cooldownSeconds: 60, devCode: '123456' })
+  }),
+
+  mswHttp.post('/api/v1/student/auth/email/change', async ({ request }) => {
+    await delay(400)
+    if (!authorized(request, 'student')) return bizFail(401, '缺少或格式错误的 Authorization 头')
+    const body = (await request.json()) as { email?: string; code?: string }
+    const email = (body.email || '').trim().toLowerCase()
+    if (!/^[\w.+-]+@[\w-]+(\.[\w.]+)+$/.test(email)) return bizFail(400, '邮箱格式不正确')
+    const state = loadMockAccount()
+    if (state.email === email) return bizFail(400, '新邮箱不能与当前邮箱相同')
+    if ((body.code || '').trim() !== '123456') return bizFail(400, '验证码错误或已过期，请重新发送')
+    state.email = email
+    saveMockAccount(state)
+    return ok(mockAccountVO(state))
   }),
 
   mswHttp.post('/api/v1/student/auth/logout', async ({ request }) => {

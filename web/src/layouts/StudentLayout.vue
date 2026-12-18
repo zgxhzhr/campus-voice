@@ -38,6 +38,7 @@ watch(
         <RouterLink to="/square" class="bar__link">意见广场</RouterLink>
         <RouterLink v-if="!onSubmit" to="/" class="bar__link">提一条</RouterLink>
         <RouterLink v-if="auth.studentReady" to="/mine" class="bar__link">我的意见</RouterLink>
+        <RouterLink v-if="auth.studentReady" to="/account" class="bar__link">账号</RouterLink>
         <RouterLink
           v-if="showBindLink"
           :to="{ name: 'student-bind', query: { redirect: route.fullPath } }"

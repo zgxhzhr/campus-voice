@@ -212,6 +212,31 @@ class HttpStatusContractTest {
     }
 
     @Test
+    void studentLoginEntryPointsAreWhitelistedAndAccountRequiresAuth() throws Exception {
+        // 登录接口免 Authorization，但参数校验失败返回 400（不先被拦截器 401 拦截）
+        mockMvc.perform(post("/api/v1/student/auth/login/password")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        mockMvc.perform(post("/api/v1/student/auth/login/code/send")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"identifier\":\"not-valid\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        // 账号接口需要登录
+        mockMvc.perform(get("/api/v1/student/auth/account"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+
+        mockMvc.perform(post("/api/v1/student/auth/email/change")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.edu.cn\",\"code\":\"123456\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
     void adminLoginRejectsOversizedPasswordInput() throws Exception {
         String body = "{\"username\":\"admin\",\"password\":\"" + "a".repeat(73) + "\"}";
         mockMvc.perform(post("/api/v1/admin/auth/login")

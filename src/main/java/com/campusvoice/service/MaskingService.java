@@ -110,6 +110,13 @@ public class MaskingService {
         return Normalizer.normalize(raw, Normalizer.Form.NFKC).trim().toLowerCase(Locale.ROOT);
     }
 
+    /** 输入是否更像手机号（数字/空格/+/-/括号），用于区分手机号与邮箱登录标识 */
+    public static boolean looksLikePhone(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        return !s.isEmpty() && s.matches("^\\+?[0-9\\s\\-()]{5,20}$");
+    }
+
     /** 归一化学号：NFKC、去空白、转大写 */
     public static String normalizeStudentNo(String raw) {
         if (raw == null) return null;

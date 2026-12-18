@@ -12,12 +12,14 @@ import type {
   FeedbackSquareItem,
   FeedbackStatus,
   IdentityBinding,
+  LoginCodeSendResult,
   PageResult,
   SendCodeResult,
   SimilarItem,
   SmsSendResult,
   SquareQuery,
   StatsOverview,
+  StudentAccount,
   TokenResult,
   UrgeResult,
 } from './types'
@@ -30,6 +32,27 @@ export const studentApi = {
 
   verifyCode: (email: string, code: string) =>
     studentHttp.post<TokenResult>(EP.student.verifyCode, { email, code }),
+
+  /** v1.3 登录：identifier 可为手机号或邮箱 */
+  sendLoginCode: (identifier: string) =>
+    studentHttp.post<LoginCodeSendResult>(EP.student.loginCodeSend, { identifier }),
+
+  loginByCode: (identifier: string, code: string) =>
+    studentHttp.post<TokenResult>(EP.student.loginCode, { identifier, code }),
+
+  loginByPassword: (identifier: string, password: string) =>
+    studentHttp.post<TokenResult>(EP.student.loginPassword, { identifier, password }),
+
+  account: () => studentHttp.get<StudentAccount>(EP.student.account),
+
+  setPassword: (newPassword: string, oldPassword?: string) =>
+    studentHttp.post<StudentAccount>(EP.student.password, { oldPassword, newPassword }),
+
+  sendChangeEmailCode: (email: string) =>
+    studentHttp.post<SendCodeResult>(EP.student.emailSendCode, { email }),
+
+  changeEmail: (email: string, code: string) =>
+    studentHttp.post<StudentAccount>(EP.student.emailChange, { email, code }),
 
   logout: () => studentHttp.post<null>(EP.student.logout),
 

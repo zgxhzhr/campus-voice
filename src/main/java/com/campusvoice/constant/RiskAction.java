@@ -13,5 +13,9 @@ public enum RiskAction {
     /** 管理员登录失败（按 IP 频控，防口令爆破/撞库） */
     ADMIN_LOGIN_FAIL,
     /** 学生邮箱验证码校验失败（按 IP/设备频控，防撞码） */
-    VERIFY_EMAIL_CODE_FAIL
+    VERIFY_EMAIL_CODE_FAIL,
+    /** 学生短信验证码校验失败（按 IP/设备频控，防撞码） */
+    VERIFY_SMS_CODE_FAIL,
+    /** 学生密码登录失败（按 IP 频控，防撞库/口令喷洒） */
+    STUDENT_LOGIN_FAIL
 }

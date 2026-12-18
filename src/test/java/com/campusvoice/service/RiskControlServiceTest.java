@@ -54,6 +54,8 @@ class RiskControlServiceTest {
         ReflectionTestUtils.setField(riskControlService, "verifyCodeFailIpLimit", 2);
         ReflectionTestUtils.setField(riskControlService, "verifyCodeFailDeviceLimit", 3);
         ReflectionTestUtils.setField(riskControlService, "verifyCodeFailWindowMinutes", 15);
+        ReflectionTestUtils.setField(riskControlService, "studentLoginIpLimit", 2);
+        ReflectionTestUtils.setField(riskControlService, "studentLoginIpWindowMinutes", 15);
 
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.setRemoteAddr("10.0.0.8");
@@ -122,6 +124,22 @@ class RiskControlServiceTest {
         when(logMapper.countByDevice(eq(action), eq("dev-001"), any())).thenReturn(3L);
         BizException code = assertThrows(BizException.class, () -> riskControlService.assertVerifyCodeAllowed());
         assertEquals(ErrorCode.TOO_MANY_REQUESTS, code.getCode());
+    }
+
+    @Test
+    void studentPasswordLoginAndSmsVerifyFailuresAreRateLimited() {
+        when(logMapper.countByIp(eq(RiskAction.STUDENT_LOGIN_FAIL.name()), eq("10.0.0.8"), any()))
+                .thenReturn(2L);
+        BizException login = assertThrows(BizException.class, () -> riskControlService.assertStudentLoginAllowed());
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, login.getCode());
+        assertEquals(900L, login.getRetryAfterSeconds());
+
+        reset(logMapper);
+        String action = RiskAction.VERIFY_SMS_CODE_FAIL.name();
+        when(logMapper.countByIp(eq(action), eq("10.0.0.8"), any())).thenReturn(0L);
+        when(logMapper.countByDevice(eq(action), eq("dev-001"), any())).thenReturn(3L);
+        BizException sms = assertThrows(BizException.class, () -> riskControlService.assertSmsVerifyCodeAllowed());
+        assertEquals(ErrorCode.TOO_MANY_REQUESTS, sms.getCode());
     }
 
     @Test

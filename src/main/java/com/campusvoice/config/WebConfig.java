@@ -43,6 +43,10 @@ public class WebConfig implements WebMvcConfigurer {
                 .excludePathPatterns(
                         "/api/v1/student/auth/send-code",
                         "/api/v1/student/auth/verify-code",
+                        // v1.3 手机号/邮箱登录（验证码发送、验证码登录、密码登录）
+                        "/api/v1/student/auth/login/code/send",
+                        "/api/v1/student/auth/login/code",
+                        "/api/v1/student/auth/login/password",
                         // 刷新接口由 body 中的 refresh token 完成认证，不依赖 Authorization 头
                         "/api/v1/student/auth/refresh-token",
                         "/api/v1/admin/auth/login",

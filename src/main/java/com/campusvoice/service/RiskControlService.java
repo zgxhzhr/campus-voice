@@ -46,6 +46,8 @@ public class RiskControlService {
     @Value("${security.verify-code-fail-ip-limit:10}") private int verifyCodeFailIpLimit;
     @Value("${security.verify-code-fail-device-limit:20}") private int verifyCodeFailDeviceLimit;
     @Value("${security.verify-code-fail-window-minutes:15}") private int verifyCodeFailWindowMinutes;
+    @Value("${security.student-login-ip-limit:20}") private int studentLoginIpLimit;
+    @Value("${security.student-login-ip-window-minutes:15}") private int studentLoginIpWindowMinutes;
 
     /** 管理员登录 IP 频控：窗口内失败次数达上限直接 429（与账号 5 次锁定互补，防撞库/口令喷洒） */
     public void assertAdminLoginAllowed() {
@@ -65,7 +67,15 @@ public class RiskControlService {
 
     /** 邮箱验证码校验频控：按 IP / 设备统计失败次数，防止 6 位验证码被撞库 */
     public void assertVerifyCodeAllowed() {
-        String action = RiskAction.VERIFY_EMAIL_CODE_FAIL.name();
+        assertVerifyCodeFailAllowed(RiskAction.VERIFY_EMAIL_CODE_FAIL.name());
+    }
+
+    /** 短信验证码校验频控：与邮箱验证码共用阈值但独立计数 */
+    public void assertSmsVerifyCodeAllowed() {
+        assertVerifyCodeFailAllowed(RiskAction.VERIFY_SMS_CODE_FAIL.name());
+    }
+
+    private void assertVerifyCodeFailAllowed(String action) {
         LocalDateTime since = LocalDateTime.now().minusMinutes(verifyCodeFailWindowMinutes);
         String ip = RequestMetaUtil.clientIp();
         String device = RequestMetaUtil.deviceId();
@@ -82,6 +92,27 @@ public class RiskControlService {
     /** 记录一次邮箱验证码校验失败（独立事务，外层登录事务回滚仍落库） */
     public void recordVerifyCodeFail() {
         record(RiskAction.VERIFY_EMAIL_CODE_FAIL, null, null);
+    }
+
+    /** 记录一次短信验证码校验失败 */
+    public void recordSmsVerifyCodeFail() {
+        record(RiskAction.VERIFY_SMS_CODE_FAIL, null, null);
+    }
+
+    /** 学生密码登录 IP 频控：窗口内失败次数达上限直接 429（防撞库） */
+    public void assertStudentLoginAllowed() {
+        String ip = RequestMetaUtil.clientIp();
+        if (ip == null) return;
+        LocalDateTime since = LocalDateTime.now().minusMinutes(studentLoginIpWindowMinutes);
+        if (logMapper.countByIp(RiskAction.STUDENT_LOGIN_FAIL.name(), ip, since) >= studentLoginIpLimit) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "登录尝试过于频繁，请稍后再试", (long) studentLoginIpWindowMinutes * 60);
+        }
+    }
+
+    /** 记录一次学生密码登录失败（独立事务落库） */
+    public void recordStudentLoginFail() {
+        record(RiskAction.STUDENT_LOGIN_FAIL, null, null);
     }
 
     /** 发送邮箱验证码频控：按 IP / 设备每小时 */

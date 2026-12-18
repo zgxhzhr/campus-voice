@@ -2,6 +2,8 @@ package com.campusvoice.util;
 
 import com.campusvoice.exception.BizException;
 
+import java.nio.charset.StandardCharsets;
+
 /** 基础输入校验：长度、邮箱格式、XSS 危险字符 */
 public final class ValidationUtil {
     private ValidationUtil() {}
@@ -64,9 +66,28 @@ public final class ValidationUtil {
         }
     }
 
+    /** 学生登录密码（新设置/修改）：8-64 位，同时包含字母和数字，UTF-8 不超过 72 字节（BCrypt 限制） */
+    public static void requireStudentPassword(String s) {
+        if (s == null || s.length() < 8 || s.length() > 64) {
+            throw new BizException("密码需为 8-64 位，且同时包含字母和数字");
+        }
+        if (s.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new BizException("密码过长（UTF-8 编码不超过 72 字节）");
+        }
+        boolean hasLetter = false;
+        boolean hasDigit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isLetter(c)) hasLetter = true;
+            if (Character.isDigit(c)) hasDigit = true;
+        }
+        if (!hasLetter || !hasDigit) {
+            throw new BizException("密码需同时包含字母和数字");
+        }
+    }
+
     /** 评论内容：必填且不超过 500 字（原文存储，不写时转义） */
-    public static void requireComment(String s) {
-        if (s == null || s.isBlank()) {
+    public static void requireComment(String s) {        if (s == null || s.isBlank()) {
             throw new BizException("评论内容必填");
         }
         if (s.length() > 500) {

@@ -53,6 +53,8 @@ security:
   verify-code-fail-ip-limit: 10
   verify-code-fail-device-limit: 20
   verify-code-fail-window-minutes: 15
+  student-login-ip-limit: 20
+  student-login-ip-window-minutes: 15
   daily-urge-limit: 20
   daily-submit-limit-per-ip: 20
   daily-submit-limit-per-device: 20

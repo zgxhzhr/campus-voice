@@ -202,12 +202,16 @@ async function submit() {
       <div class="field">
         <span class="field-label">当前登录邮箱</span>
         <div class="verified">
-          <span>{{ auth.studentEmail || '已验证邮箱' }}</span>
+          <span>{{ auth.studentEmail || '未绑定邮箱（可在「账号」页绑定）' }}</span>
           <button class="btn btn-sm" type="button" :disabled="pending" @click="switchAccount">
             切换账号
           </button>
         </div>
-        <p class="faint submit__hint">回复通知会发送到该邮箱，不会公开展示；如需更换请退出后重新验证。</p>
+        <p class="faint submit__hint">
+          回复通知会发送到邮箱，邮箱可在
+          <RouterLink to="/account">账号</RouterLink>
+          页换绑；未绑定邮箱时请先绑定。
+        </p>
       </div>
 
       <InlineNotice v-if="error" tone="error">{{ error }}</InlineNotice>

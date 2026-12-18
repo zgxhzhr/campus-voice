@@ -9,6 +9,8 @@ import com.campusvoice.exception.BizException;
 import com.campusvoice.exception.ErrorCode;
 import com.campusvoice.mapper.AdminUserMapper;
 import com.campusvoice.mapper.AuthSessionMapper;
+import com.campusvoice.mapper.StudentAuthCredentialMapper;
+import com.campusvoice.mapper.StudentIdentityMapper;
 import com.campusvoice.mapper.StudentUserMapper;
 import com.campusvoice.util.JwtUtil;
 import io.jsonwebtoken.Claims;
@@ -31,9 +33,12 @@ import static org.mockito.Mockito.*;
 class AuthServiceRefreshTest {
 
     @Mock private StudentUserMapper studentMapper;
+    @Mock private StudentAuthCredentialMapper credentialMapper;
+    @Mock private StudentIdentityMapper identityMapper;
     @Mock private AdminUserMapper adminMapper;
     @Mock private AuthSessionMapper authSessionMapper;
     @Mock private EmailService emailService;
+    @Mock private SmsService smsService;
     @Mock private MaskingService maskingService;
     @Mock private EncryptionService encryptionService;
     @Mock private EmailBlacklistService emailBlacklistService;
@@ -49,8 +54,9 @@ class AuthServiceRefreshTest {
         ReflectionTestUtils.setField(jwtUtil, "studentTtlDays", 30L);
         ReflectionTestUtils.setField(jwtUtil, "adminTtlHours", 12L);
         ReflectionTestUtils.setField(jwtUtil, "refreshTtlDays", 7L);
-        authService = new AuthService(studentMapper, adminMapper, authSessionMapper, emailService,
-                maskingService, encryptionService, emailBlacklistService, riskControlService, jwtUtil);
+        authService = new AuthService(studentMapper, credentialMapper, identityMapper, adminMapper,
+                authSessionMapper, emailService, smsService, maskingService, encryptionService,
+                emailBlacklistService, riskControlService, jwtUtil);
     }
 
     private static AuthSession session(String sid, Long userId, String type, int version, LocalDateTime expiresAt) {

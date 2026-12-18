@@ -1,14 +1,24 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { clearTokens, getToken, setTokens } from '@/api/client'
+import { clearTokens, getToken, setTokens, isTokenUsable } from '@/api/client'
 import { adminApi, studentApi } from '@/api'
 import type { IdentityBinding } from '@/api/types'
 
 const EMAIL_KEY = 'cv.student.email'
 
+/** 启动时只接受仍可用的 token：清理旧格式/已过期 token，避免带失效凭证请求接口刷出一片 401 */
+function readInitialToken(realm: 'student' | 'admin'): string | null {
+  const token = getToken(realm)
+  if (token && !isTokenUsable(realm, token)) {
+    clearTokens(realm)
+    return null
+  }
+  return token
+}
+
 export const useAuthStore = defineStore('auth', () => {
-  const studentToken = ref<string | null>(getToken('student'))
-  const adminToken = ref<string | null>(getToken('admin'))
+  const studentToken = ref<string | null>(readInitialToken('student'))
+  const adminToken = ref<string | null>(readInitialToken('admin'))
   const studentEmail = ref<string>(localStorage.getItem(EMAIL_KEY) || '')
   const identity = ref<IdentityBinding | null>(null)
   let identityPromise: Promise<IdentityBinding> | null = null
@@ -53,6 +63,13 @@ export const useAuthStore = defineStore('auth', () => {
 
   function setIdentity(value: IdentityBinding | null) {
     identity.value = value
+  }
+
+  /** 账号页换绑/绑定邮箱后同步当前登录邮箱展示 */
+  function setStudentEmail(email: string) {
+    studentEmail.value = email
+    if (email) localStorage.setItem(EMAIL_KEY, email)
+    else localStorage.removeItem(EMAIL_KEY)
   }
 
   function loginStudent(token: string, refreshToken: string, email: string) {
@@ -112,6 +129,7 @@ export const useAuthStore = defineStore('auth', () => {
     studentUserId,
     loadIdentity,
     setIdentity,
+    setStudentEmail,
     loginStudent,
     logoutStudent,
     loginAdmin,

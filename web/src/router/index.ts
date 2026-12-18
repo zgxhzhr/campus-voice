@@ -41,6 +41,12 @@ const router = createRouter({
           meta: { requiresStudent: true },
         },
         {
+          path: 'account',
+          name: 'student-account',
+          component: () => import('@/views/student/AccountView.vue'),
+          meta: { requiresStudent: true },
+        },
+        {
           path: 'mine',
           name: 'student-mine',
           component: () => import('@/views/student/MyListView.vue'),

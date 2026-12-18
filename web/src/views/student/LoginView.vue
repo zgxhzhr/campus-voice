@@ -12,39 +12,93 @@ const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
 
-const LAST_EMAIL_KEY = 'cv.student.lastEmail'
+const LAST_IDENTIFIER_KEY = 'cv.student.lastIdentifier'
+const LEGACY_EMAIL_KEY = 'cv.student.lastEmail'
 
-const step = ref<'email' | 'code'>('email')
-const email = ref(auth.studentEmail || localStorage.getItem(LAST_EMAIL_KEY) || '')
+type LoginMode = 'code' | 'password'
+
+const mode = ref<LoginMode>('code')
+const step = ref<'identifier' | 'code'>('identifier')
+const identifier = ref(
+  auth.studentEmail || localStorage.getItem(LAST_IDENTIFIER_KEY) || localStorage.getItem(LEGACY_EMAIL_KEY) || '',
+)
 const code = ref('')
+const password = ref('')
+const showPassword = ref(false)
 const error = ref('')
 const notice = ref('')
 const devCode = ref('')
 const sending = ref(false)
 const verifying = ref(false)
+const entering = ref(false)
 const cooldown = ref(0)
+const sentTo = ref('')
+const loginRetry = ref(0)
 const codeInput = ref<HTMLInputElement | null>(null)
-let timer: number | undefined
+let cooldownTimer: number | undefined
+let retryTimer: number | undefined
 
 const banned = computed(() => route.query.banned === '1')
-const emailValid = computed(() => validEmail(normalizeEmail(email.value)))
+const phoneLike = computed(() => isPhoneLike(identifier.value))
+const identifierValid = computed(() => validIdentifier(identifier.value))
+const channelLabel = computed(() => (isPhoneLike(sentTo.value || identifier.value) ? '短信' : '邮件'))
+const cooldownForCurrent = computed(
+  () => cooldown.value > 0 && sentTo.value === normalizeIdentifier(identifier.value),
+)
+const loginLocked = computed(() => loginRetry.value > 0)
 
-function normalizeEmail(raw: string): string {
-  return raw.trim().toLowerCase()
+function isPhoneLike(raw: string): boolean {
+  return /^[+]?[0-9\s\-()]{5,20}$/.test(raw.trim())
 }
 
-function validEmail(value: string): boolean {
-  return value.length <= 254 && /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(value)
+function normalizeIdentifier(raw: string): string {
+  const trimmed = raw.trim()
+  if (isPhoneLike(trimmed)) {
+    let s = trimmed.replace(/[\s\-()]/g, '')
+    if (s.startsWith('+86')) s = s.slice(3)
+    else if (s.startsWith('86') && s.length === 13) s = s.slice(2)
+    return s
+  }
+  return trimmed.toLowerCase()
 }
 
-function startCooldown(seconds: number) {
+function validIdentifier(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  if (isPhoneLike(trimmed)) {
+    return /^1[3-9]\d{9}$/.test(normalizeIdentifier(trimmed))
+  }
+  const email = normalizeIdentifier(trimmed)
+  return email.length <= 254 && /^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(email)
+}
+
+function identifierError(): string {
+  return phoneLike.value
+    ? '请输入 11 位中国大陆手机号，例如 13800138000。'
+    : '请输入有效的邮箱地址，例如 name@school.edu.cn。'
+}
+
+function startCooldown(seconds: number, target: string) {
+  sentTo.value = target
   cooldown.value = Math.max(1, Math.floor(seconds))
-  window.clearInterval(timer)
-  timer = window.setInterval(() => {
+  window.clearInterval(cooldownTimer)
+  cooldownTimer = window.setInterval(() => {
     cooldown.value -= 1
     if (cooldown.value <= 0) {
       cooldown.value = 0
-      window.clearInterval(timer)
+      window.clearInterval(cooldownTimer)
+    }
+  }, 1000)
+}
+
+function startLoginRetry(seconds: number) {
+  loginRetry.value = Math.max(1, Math.floor(seconds))
+  window.clearInterval(retryTimer)
+  retryTimer = window.setInterval(() => {
+    loginRetry.value -= 1
+    if (loginRetry.value <= 0) {
+      loginRetry.value = 0
+      window.clearInterval(retryTimer)
     }
   }, 1000)
 }
@@ -54,29 +108,45 @@ function onCodeInput(event: Event) {
   code.value = input.value.replace(/\D/g, '').slice(0, 6)
 }
 
+function clearError() {
+  if (error.value) error.value = ''
+}
+
+function switchMode(next: LoginMode) {
+  if (mode.value === next) return
+  mode.value = next
+  error.value = ''
+  notice.value = ''
+  code.value = ''
+  devCode.value = ''
+  step.value = 'identifier'
+  password.value = ''
+}
+
 async function sendCode() {
   error.value = ''
   notice.value = ''
-  const addr = normalizeEmail(email.value)
-  if (!validEmail(addr)) {
-    error.value = '请输入有效的邮箱地址，例如 name@school.edu.cn。'
+  if (sending.value || cooldownForCurrent.value) return
+  if (!identifierValid.value) {
+    error.value = identifierError()
     return
   }
-  if (sending.value || (step.value === 'code' && cooldown.value > 0)) return
+  const target = normalizeIdentifier(identifier.value)
   sending.value = true
   try {
-    const res = await studentApi.sendCode(addr)
-    email.value = addr
+    const res = await studentApi.sendLoginCode(target)
+    identifier.value = target
     step.value = 'code'
     code.value = ''
     devCode.value = res.devCode || ''
-    startCooldown(res.cooldownSeconds ?? 60)
-    notice.value = '验证码已发送，请查收邮件（含垃圾箱）。'
+    startCooldown(res.cooldownSeconds ?? 60, target)
+    notice.value =
+      res.channel === 'sms' ? '验证码已发送，请查收短信。' : '验证码已发送，请查收邮件（含垃圾箱）。'
     await nextTick()
     codeInput.value?.focus()
   } catch (e) {
     if (e instanceof ApiError && e.code === 429) {
-      startCooldown(e.retryAfter ?? 60)
+      startCooldown(e.retryAfter ?? 60, target)
     }
     error.value = errorMessage(e, '验证码发送失败，请稍后重试')
   } finally {
@@ -84,50 +154,90 @@ async function sendCode() {
   }
 }
 
-function changeEmail() {
-  step.value = 'email'
+function changeIdentifier() {
+  step.value = 'identifier'
   code.value = ''
   devCode.value = ''
   error.value = ''
   notice.value = ''
-  window.clearInterval(timer)
+  window.clearInterval(cooldownTimer)
   cooldown.value = 0
+  sentTo.value = ''
 }
 
-async function verify() {
+async function finishLogin(token: string, refreshToken: string, usedIdentifier: string) {
+  const normalized = normalizeIdentifier(usedIdentifier)
+  const isPhone = isPhoneLike(usedIdentifier)
+  auth.loginStudent(token, refreshToken, isPhone ? '' : normalized)
+  localStorage.setItem(LAST_IDENTIFIER_KEY, normalized)
+  if (!isPhone) localStorage.setItem(LEGACY_EMAIL_KEY, normalized)
+  else localStorage.removeItem(LEGACY_EMAIL_KEY)
+  try {
+    await auth.loadIdentity()
+  } catch {
+    // 绑定状态查询失败不阻断登录；后续操作仍由后端 403 引导
+  }
+  const target = safeRedirect(route.query.redirect, '/', isStudentRedirect)
+  await router.replace(target)
+}
+
+async function codeLogin() {
   error.value = ''
   notice.value = ''
-  const addr = normalizeEmail(email.value)
   if (!/^\d{6}$/.test(code.value)) {
     error.value = '请输入 6 位数字验证码。'
     return
   }
-  if (verifying.value) return
+  if (verifying.value || loginLocked.value) return
+  const target = sentTo.value || normalizeIdentifier(identifier.value)
   verifying.value = true
   try {
-    const res = await studentApi.verifyCode(addr, code.value)
-    auth.loginStudent(res.token, res.refreshToken, addr)
-    localStorage.setItem(LAST_EMAIL_KEY, addr)
-    const target = safeRedirect(route.query.redirect, '/', isStudentRedirect)
-    try {
-      await auth.loadIdentity()
-    } catch {
-      // 绑定状态查询失败不阻断登录；后续操作仍由后端 403 引导
-    }
-    await router.replace(target)
+    const res = await studentApi.loginByCode(target, code.value)
+    await finishLogin(res.token, res.refreshToken, target)
   } catch (e) {
+    if (e instanceof ApiError && e.code === 429) startLoginRetry(e.retryAfter ?? 60)
     error.value = errorMessage(e, '登录失败，请检查验证码后重试。')
-    if (e instanceof ApiError && e.code === 429 && e.retryAfter) {
-      startCooldown(e.retryAfter)
-    }
   } finally {
     verifying.value = false
   }
 }
 
+async function passwordLogin() {
+  error.value = ''
+  notice.value = ''
+  if (!identifierValid.value) {
+    error.value = identifierError()
+    return
+  }
+  if (!password.value) {
+    error.value = '请输入登录密码。'
+    return
+  }
+  if (new TextEncoder().encode(password.value).length > 72) {
+    error.value = '密码长度超出限制。'
+    return
+  }
+  if (entering.value || loginLocked.value) return
+  entering.value = true
+  try {
+    const target = normalizeIdentifier(identifier.value)
+    const res = await studentApi.loginByPassword(target, password.value)
+    await finishLogin(res.token, res.refreshToken, target)
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 429) startLoginRetry(e.retryAfter ?? 60)
+    error.value = errorMessage(e, '登录失败，请检查账号和密码。')
+  } finally {
+    entering.value = false
+  }
+}
+
 function submit() {
-  if (step.value === 'email') void sendCode()
-  else void verify()
+  if (mode.value === 'code') {
+    if (step.value === 'identifier') void sendCode()
+    else void codeLogin()
+  } else {
+    void passwordLogin()
+  }
 }
 
 onMounted(() => {
@@ -136,7 +246,10 @@ onMounted(() => {
   }
 })
 
-onUnmounted(() => window.clearInterval(timer))
+onUnmounted(() => {
+  window.clearInterval(cooldownTimer)
+  window.clearInterval(retryTimer)
+})
 </script>
 
 <template>
@@ -150,12 +263,12 @@ onUnmounted(() => window.clearInterval(timer))
         <p class="login-hero__eyebrow">校园意见反馈 · 学生端</p>
         <h1 class="login-hero__title">把校园里的小事，<br />认真对待。</h1>
         <p class="login-hero__desc">
-          30 秒写清楚一条意见，留下邮箱就能收到处理回音。匿名提交，不公开你的姓名、学号与手机号。
+          30 秒写清楚一条意见，留下联系方式就能收到处理回音。匿名提交，不公开你的姓名、学号与手机号。
         </p>
         <ul class="login-hero__points">
-          <li><span class="num">01</span>邮箱验证码登录，无需记密码</li>
-          <li><span class="num">02</span>邮箱仅用于回复通知与身份核验</li>
-          <li><span class="num">03</span>绑定学号/手机号后，展示的也只有脱敏标识</li>
+          <li><span class="num">01</span>手机号或邮箱都能登录，验证码 / 密码任选</li>
+          <li><span class="num">02</span>首次验证码登录自动注册匿名账号</li>
+          <li><span class="num">03</span>登录后可换绑邮箱、设置登录密码</li>
         </ul>
       </div>
       <p class="login-hero__foot">CampusVoice · 校园意见治理平台</p>
@@ -171,7 +284,7 @@ onUnmounted(() => window.clearInterval(timer))
         <p class="login-card__eyebrow">学生端 · 匿名登录</p>
         <h2 class="display login-card__title">登录 / 注册</h2>
         <p class="login-card__lede">
-          首次使用会自动创建匿名账号。验证码将发送到你的邮箱，10 分钟内有效。
+          支持手机号或邮箱登录，可用验证码或密码。验证码 10 分钟内有效，未注册账号验证通过后自动创建。
         </p>
 
         <InlineNotice v-if="banned" tone="error" class="login-card__notice">
@@ -180,89 +293,202 @@ onUnmounted(() => window.clearInterval(timer))
         <InlineNotice v-if="notice" tone="info" class="login-card__notice">{{ notice }}</InlineNotice>
         <InlineNotice v-if="error" tone="error" class="login-card__notice">{{ error }}</InlineNotice>
 
+        <div class="auth-tabs" role="tablist" aria-label="登录方式">
+          <button
+            type="button"
+            role="tab"
+            class="auth-tab"
+            :class="{ 'auth-tab--on': mode === 'code' }"
+            :aria-selected="mode === 'code'"
+            @click="switchMode('code')"
+          >
+            验证码登录
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="auth-tab"
+            :class="{ 'auth-tab--on': mode === 'password' }"
+            :aria-selected="mode === 'password'"
+            @click="switchMode('password')"
+          >
+            密码登录
+          </button>
+        </div>
+
         <form class="login-form" novalidate @submit.prevent="submit">
-          <template v-if="step === 'email'">
+          <template v-if="mode === 'code'">
+            <template v-if="step === 'identifier'">
+              <div class="login-field">
+                <label class="login-label" for="student-identifier">手机号或邮箱</label>
+                <input
+                  id="student-identifier"
+                  v-model="identifier"
+                  class="input login-input"
+                  type="text"
+                  name="username"
+                  inputmode="email"
+                  autocomplete="username"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  maxlength="254"
+                  placeholder="手机号 / 邮箱"
+                  :aria-invalid="Boolean(error) && !identifierValid"
+                  @input="clearError"
+                  autofocus
+                />
+                <p class="login-hint">
+                  {{
+                    phoneLike
+                      ? '将向该手机号发送短信验证码。'
+                      : '将向该邮箱发送验证码（含垃圾箱）；不会公开展示。'
+                  }}
+                </p>
+              </div>
+
+              <button
+                class="btn btn-primary btn-block login-submit"
+                type="submit"
+                :disabled="sending || cooldownForCurrent"
+              >
+                {{
+                  cooldownForCurrent
+                    ? `请 ${cooldown} 秒后再试`
+                    : sending
+                      ? '发送中…'
+                      : phoneLike
+                        ? '获取短信验证码'
+                        : '获取邮箱验证码'
+                }}
+              </button>
+            </template>
+
+            <template v-else>
+              <div class="login-sent">
+                <span class="login-sent__text">
+                  {{ channelLabel }}验证码已发送至 <strong>{{ sentTo }}</strong>
+                </span>
+                <button class="link-btn" type="button" @click="changeIdentifier">更换</button>
+              </div>
+
+              <div class="login-field">
+                <label class="login-label" for="student-code">6 位验证码</label>
+                <input
+                  id="student-code"
+                  ref="codeInput"
+                  :value="code"
+                  class="input login-input login-input--code"
+                  type="text"
+                  name="one-time-code"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  autocomplete="one-time-code"
+                  maxlength="6"
+                  placeholder="000000"
+                  :aria-invalid="Boolean(error)"
+                  @input="onCodeInput"
+                />
+                <p v-if="devCode" class="dev-code">
+                  开发环境验证码：<code>{{ devCode }}</code>
+                </p>
+              </div>
+
+              <button
+                class="btn btn-primary btn-block login-submit"
+                type="submit"
+                :disabled="verifying || loginLocked"
+              >
+                {{
+                  loginLocked
+                    ? `请 ${loginRetry} 秒后再试`
+                    : verifying
+                      ? '登录中…'
+                      : '验证码登录 / 注册'
+                }}
+              </button>
+              <button
+                class="btn btn-block login-resend"
+                type="button"
+                :disabled="sending || cooldown > 0"
+                @click="sendCode"
+              >
+                {{
+                  cooldown > 0
+                    ? `重新发送（${cooldown} 秒）`
+                    : sending
+                      ? '发送中…'
+                      : '重新发送验证码'
+                }}
+              </button>
+            </template>
+          </template>
+
+          <template v-else>
             <div class="login-field">
-              <label class="login-label" for="student-email">邮箱地址</label>
+              <label class="login-label" for="student-password-identifier">手机号或邮箱</label>
               <input
-                id="student-email"
-                v-model="email"
+                id="student-password-identifier"
+                v-model="identifier"
                 class="input login-input"
-                type="email"
-                name="email"
-                inputmode="email"
-                autocomplete="email"
+                type="text"
+                name="username"
+                autocomplete="username"
                 autocapitalize="none"
                 spellcheck="false"
                 maxlength="254"
-                placeholder="name@school.edu.cn"
-                :aria-invalid="Boolean(error) && !emailValid"
+                placeholder="手机号 / 邮箱"
+                :aria-invalid="Boolean(error) && !identifierValid"
+                @input="clearError"
                 autofocus
               />
-              <p class="login-hint">用于接收验证码与回复通知，不会公开展示。</p>
+            </div>
+
+            <div class="login-field">
+              <label class="login-label" for="student-password">登录密码</label>
+              <div class="password-wrap">
+                <input
+                  id="student-password"
+                  v-model="password"
+                  class="input login-input login-input--password"
+                  :type="showPassword ? 'text' : 'password'"
+                  name="password"
+                  autocomplete="current-password"
+                  maxlength="72"
+                  placeholder="请输入登录密码"
+                  :aria-invalid="Boolean(error)"
+                  @input="clearError"
+                />
+                <button
+                  class="password-toggle"
+                  type="button"
+                  :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  :aria-pressed="showPassword"
+                  @click="showPassword = !showPassword"
+                >
+                  {{ showPassword ? '隐藏' : '显示' }}
+                </button>
+              </div>
+              <p class="login-hint">
+                未设置密码？请先用验证码登录，再到「账号」页设置登录密码。
+              </p>
             </div>
 
             <button
               class="btn btn-primary btn-block login-submit"
               type="submit"
-              :disabled="sending || cooldown > 0"
+              :disabled="entering || loginLocked"
             >
-              {{
-                cooldown > 0
-                  ? `请 ${cooldown} 秒后再试`
-                  : sending
-                    ? '发送中…'
-                    : '获取验证码'
-              }}
+              {{ loginLocked ? `请 ${loginRetry} 秒后再试` : entering ? '登录中…' : '登录' }}
             </button>
-          </template>
-
-          <template v-else>
-            <div class="login-sent">
-              <span class="login-sent__text">
-                验证码已发送至 <strong>{{ email }}</strong>
-              </span>
-              <button class="link-btn" type="button" @click="changeEmail">更换邮箱</button>
-            </div>
-
-            <div class="login-field">
-              <label class="login-label" for="student-code">6 位验证码</label>
-              <input
-                id="student-code"
-                ref="codeInput"
-                :value="code"
-                class="input login-input login-input--code"
-                type="text"
-                name="one-time-code"
-                inputmode="numeric"
-                pattern="[0-9]*"
-                autocomplete="one-time-code"
-                maxlength="6"
-                placeholder="000000"
-                :aria-invalid="Boolean(error)"
-                @input="onCodeInput"
-              />
-              <p v-if="devCode" class="dev-code">
-                开发环境验证码：<code>{{ devCode }}</code>
-              </p>
-            </div>
-
-            <button class="btn btn-primary btn-block login-submit" type="submit" :disabled="verifying">
-              {{ verifying ? '验证中…' : '验证并登录' }}
-            </button>
-            <button
-              class="btn btn-block login-resend"
-              type="button"
-              :disabled="sending || cooldown > 0"
-              @click="sendCode"
-            >
-              {{ cooldown > 0 ? `重新发送（${cooldown} 秒）` : sending ? '发送中…' : '重新发送验证码' }}
-            </button>
+            <p class="mode-hint">
+              忘记密码或未设置密码？
+              <button class="link-btn" type="button" @click="switchMode('code')">用验证码登录</button>
+            </p>
           </template>
         </form>
 
         <p class="login-card__terms">
-          登录即表示你同意：邮箱仅用于意见回复通知与身份核验，不用于其他用途。
+          登录即表示你同意：手机号/邮箱仅用于登录验证、意见回复通知与账号安全，不用于其他用途。
         </p>
       </div>
     </main>
@@ -310,6 +536,7 @@ onUnmounted(() => window.clearInterval(timer))
 }
 
 .brand-mark--mobile {
+  display: none;
   border-color: var(--rule-strong);
   color: var(--ink);
   transform: rotate(-2deg);
@@ -385,7 +612,7 @@ onUnmounted(() => window.clearInterval(timer))
 
 .login-card {
   width: 100%;
-  max-width: 400px;
+  max-width: 420px;
 }
 
 .login-card__top {
@@ -396,11 +623,8 @@ onUnmounted(() => window.clearInterval(timer))
   margin-bottom: var(--sp-6);
 }
 
-.brand-mark--mobile {
-  display: none;
-}
-
 .login-card__admin {
+  margin-left: auto;
   font-size: var(--fs-sm);
   color: var(--ink-soft);
   border-bottom: 0;
@@ -431,8 +655,45 @@ onUnmounted(() => window.clearInterval(timer))
   margin-top: var(--sp-4);
 }
 
-.login-form {
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   margin-top: var(--sp-6);
+  border-bottom: 1px solid var(--rule);
+}
+
+.auth-tab {
+  position: relative;
+  min-height: 44px;
+  padding: 0 var(--sp-2);
+  background: none;
+  border: 0;
+  color: var(--ink-soft);
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+
+.auth-tab:hover {
+  color: var(--ink);
+}
+
+.auth-tab--on {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.auth-tab--on::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--ink);
+}
+
+.login-form {
+  margin-top: var(--sp-5);
 }
 
 .login-field {
@@ -466,6 +727,32 @@ onUnmounted(() => window.clearInterval(timer))
   margin-top: var(--sp-2);
   font-size: var(--fs-xs);
   color: var(--ink-faint);
+}
+
+.password-wrap {
+  position: relative;
+}
+
+.login-input--password {
+  padding-right: 68px;
+}
+
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: var(--sp-2);
+  transform: translateY(-50%);
+  min-width: 48px;
+  min-height: 34px;
+  padding: 0 var(--sp-2);
+  background: none;
+  border: 0;
+  color: var(--indigo);
+  font-size: var(--fs-sm);
+}
+
+.password-toggle:hover {
+  text-decoration: underline;
 }
 
 .login-sent {
@@ -526,6 +813,12 @@ onUnmounted(() => window.clearInterval(timer))
   margin-top: var(--sp-3);
   min-height: 44px;
   font-size: var(--fs-sm);
+}
+
+.mode-hint {
+  margin-top: var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
 }
 
 .login-card__terms {

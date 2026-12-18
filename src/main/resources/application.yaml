@@ -78,6 +78,9 @@ security:
   verify-code-fail-ip-limit: ${VERIFY_CODE_FAIL_IP_LIMIT:10}
   verify-code-fail-device-limit: ${VERIFY_CODE_FAIL_DEVICE_LIMIT:20}
   verify-code-fail-window-minutes: ${VERIFY_CODE_FAIL_WINDOW_MINUTES:15}
+  # 学生密码登录 IP 失败频控（防撞库/口令喷洒）
+  student-login-ip-limit: ${STUDENT_LOGIN_IP_LIMIT:20}
+  student-login-ip-window-minutes: ${STUDENT_LOGIN_IP_WINDOW_MINUTES:15}
   # ---- 身份绑定 / 意见广场 / 风控 ----
   daily-urge-limit: ${DAILY_URGE_LIMIT:20}
   daily-submit-limit-per-ip: ${DAILY_SUBMIT_LIMIT_PER_IP:20}

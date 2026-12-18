@@ -636,6 +636,13 @@ Controller → Service → AiService.classify()
 | POST | `/api/v1/student/auth/verify-code` | ❌ | 验证后返回匿名 token |
 | POST | `/api/v1/student/auth/refresh-token` | ❌ | 刷新 token（body 传 refreshToken，仅学生域） |
 | POST | `/api/v1/student/auth/logout` | ✅ | 退出登录：吊销当前会话，access/refresh 立即失效 |
+| POST | `/api/v1/student/auth/login/code/send` | ❌ | v1.3 发送登录验证码（identifier 手机号或邮箱，自动识别短信/邮件） |
+| POST | `/api/v1/student/auth/login/code` | ❌ | v1.3 验证码登录/注册（手机号或邮箱） |
+| POST | `/api/v1/student/auth/login/password` | ❌ | v1.3 密码登录（手机号或邮箱 + 密码） |
+| GET | `/api/v1/student/auth/account` | ✅ | v1.3 账号安全信息（脱敏邮箱/手机号、是否已设密码） |
+| POST | `/api/v1/student/auth/password` | ✅ | v1.3 设置/修改登录密码（已有密码需当前密码） |
+| POST | `/api/v1/student/auth/email/send-code` | ✅ | v1.3 换绑邮箱验证码（发往新邮箱） |
+| POST | `/api/v1/student/auth/email/change` | ✅ | v1.3 换绑/绑定登录邮箱 |
 | POST | `/api/v1/student/feedback` | ✅ | 提交意见（JSON；图片走独立上传接口） |
 | GET  | `/api/v1/student/feedback/mine` | ✅ | 我的意见列表 |
 | GET  | `/api/v1/student/feedback/{id}` | ✅ | 意见详情（本人或广场公开展示中的意见，含 `images` 数组） |

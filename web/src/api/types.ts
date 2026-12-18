@@ -100,6 +100,20 @@ export interface SendCodeResult {
   devCode?: string
 }
 
+/** POST /student/auth/login/code/send：identifier 自动识别手机号/邮箱 */
+export interface LoginCodeSendResult extends SendCodeResult {
+  channel?: 'email' | 'sms'
+}
+
+/** 学生账号安全信息（脱敏） */
+export interface StudentAccount {
+  hasEmail: boolean
+  emailMasked?: string | null
+  hasPhone: boolean
+  phoneMasked?: string | null
+  hasPassword: boolean
+}
+
 /** POST /student/auth/sms/send-code */
 export type SmsSendResult = SendCodeResult
 
