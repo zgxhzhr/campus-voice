@@ -9,6 +9,7 @@ export const EP = {
     loginCodeSend: '/api/v1/student/auth/login/code/send',
     loginCode: '/api/v1/student/auth/login/code',
     loginPassword: '/api/v1/student/auth/login/password',
+    register: '/api/v1/student/auth/register',
     account: '/api/v1/student/auth/account',
     password: '/api/v1/student/auth/password',
     emailSendCode: '/api/v1/student/auth/email/send-code',

@@ -13,6 +13,11 @@ const router = createRouter({
       component: () => import('@/views/student/LoginView.vue'),
     },
     {
+      path: '/register',
+      name: 'student-register',
+      component: () => import('@/views/student/RegisterView.vue'),
+    },
+    {
       path: '/',
       component: StudentLayout,
       children: [
@@ -95,6 +100,12 @@ router.beforeEach(async (to) => {
     return { name: 'admin-queue' }
   }
   if (to.name === 'student-login') {
+    if (auth.studentReady) {
+      return safeRedirect(to.query.redirect, '/', isStudentRedirect)
+    }
+    return true
+  }
+  if (to.name === 'student-register') {
     if (auth.studentReady) {
       return safeRedirect(to.query.redirect, '/', isStudentRedirect)
     }

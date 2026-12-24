@@ -43,6 +43,10 @@ export const studentApi = {
   loginByPassword: (identifier: string, password: string) =>
     studentHttp.post<TokenResult>(EP.student.loginPassword, { identifier, password }),
 
+  /** 注册：手机号或邮箱 + 验证码 + 登录密码（验证码复用登录验证码接口） */
+  register: (identifier: string, code: string, password: string) =>
+    studentHttp.post<TokenResult>(EP.student.register, { identifier, code, password }),
+
   account: () => studentHttp.get<StudentAccount>(EP.student.account),
 
   setPassword: (newPassword: string, oldPassword?: string) =>

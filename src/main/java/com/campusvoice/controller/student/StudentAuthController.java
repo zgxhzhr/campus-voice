@@ -86,6 +86,12 @@ public class StudentAuthController {
         return ApiResponse.ok(authService.loginByPassword(req.getIdentifier(), req.getPassword()));
     }
 
+    /** 注册：手机号或邮箱 + 验证码 + 登录密码；账号已存在返回 409，成功后直接签发登录 token */
+    @PostMapping("/register")
+    public ApiResponse<TokenResponse> register(@Valid @RequestBody RegisterRequest req) {
+        return ApiResponse.ok(authService.register(req.getIdentifier(), req.getCode(), req.getPassword()));
+    }
+
     /** 当前账号安全信息（脱敏邮箱/手机号、是否已设置密码） */
     @GetMapping("/account")
     public ApiResponse<StudentAccountVO> account() {

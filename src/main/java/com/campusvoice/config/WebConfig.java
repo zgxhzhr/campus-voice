@@ -47,6 +47,7 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/v1/student/auth/login/code/send",
                         "/api/v1/student/auth/login/code",
                         "/api/v1/student/auth/login/password",
+                        "/api/v1/student/auth/register",
                         // 刷新接口由 body 中的 refresh token 完成认证，不依赖 Authorization 头
                         "/api/v1/student/auth/refresh-token",
                         "/api/v1/admin/auth/login",

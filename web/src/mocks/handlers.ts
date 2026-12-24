@@ -307,6 +307,46 @@ export const handlers = [
     return ok(tokens('student'))
   }),
 
+  mswHttp.post('/api/v1/student/auth/register', async ({ request }) => {
+    await delay(500)
+    const body = (await request.json()) as { identifier?: string; code?: string; password?: string }
+    const id = normalizeMockIdentifier(body.identifier || '')
+    if (!id) return bizFail(400, '请输入正确的手机号或邮箱')
+    const code = (body.code || '').trim()
+    if (!/^\d{6}$/.test(code)) return bizFail(400, '验证码必须是 6 位数字')
+    if (code !== '123456') return bizFail(400, '验证码错误或已过期，请重新发送')
+    const password = body.password || ''
+    if (password.length < 8 || password.length > 64) {
+      return bizFail(400, '密码需为 8-64 位，且同时包含字母和数字')
+    }
+    if (new TextEncoder().encode(password).length > 72) {
+      return bizFail(400, '密码过长（UTF-8 编码不超过 72 字节）')
+    }
+    if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      return bizFail(400, '密码需同时包含字母和数字')
+    }
+    const state = loadMockAccount()
+    const exists = id.kind === 'phone' ? state.phone === id.value : state.email === id.value
+    if (exists) {
+      return bizFail(
+        409,
+        id.kind === 'phone'
+          ? '该手机号已注册或已绑定其他账号，请直接登录'
+          : '该邮箱已注册，请直接登录',
+      )
+    }
+    if (id.kind === 'phone') {
+      state.phone = id.value
+      state.email = ''
+    } else {
+      state.email = id.value
+      state.phone = ''
+    }
+    state.password = password
+    saveMockAccount(state)
+    return ok(tokens('student'))
+  }),
+
   mswHttp.post('/api/v1/student/auth/login/password', async ({ request }) => {
     await delay(500)
     const body = (await request.json()) as { identifier?: string; password?: string }

@@ -39,6 +39,10 @@ let cooldownTimer: number | undefined
 let retryTimer: number | undefined
 
 const banned = computed(() => route.query.banned === '1')
+const registerTarget = computed(() => ({
+  name: 'student-register',
+  query: typeof route.query.redirect === 'string' ? { redirect: route.query.redirect } : {},
+}))
 const phoneLike = computed(() => isPhoneLike(identifier.value))
 const identifierValid = computed(() => validIdentifier(identifier.value))
 const channelLabel = computed(() => (isPhoneLike(sentTo.value || identifier.value) ? '短信' : '邮件'))
@@ -490,6 +494,10 @@ onUnmounted(() => {
         <p class="login-card__terms">
           登录即表示你同意：手机号/邮箱仅用于登录验证、意见回复通知与账号安全，不用于其他用途。
         </p>
+        <p class="login-card__switch">
+          还没有账号？
+          <RouterLink :to="registerTarget" class="link-btn">立即注册</RouterLink>
+        </p>
       </div>
     </main>
   </div>
@@ -826,6 +834,12 @@ onUnmounted(() => {
   font-size: var(--fs-xs);
   line-height: 1.7;
   color: var(--ink-faint);
+}
+
+.login-card__switch {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--ink-soft);
 }
 
 @media (max-width: 900px) {

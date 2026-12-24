@@ -291,4 +291,69 @@ class StudentLoginFlowTest {
         assertEquals("138****8000", vo.getPhoneMasked());
         assertTrue(vo.isHasPassword());
     }
+
+    @Test
+    void registerByEmailCreatesAccountWithPasswordAndSession() {
+        when(studentMapper.selectOne(any())).thenReturn(null);
+        when(encryptionService.encrypt("new@example.edu.cn")).thenReturn(new String[]{"new-cipher", "new-iv"});
+        when(studentMapper.insert(any(StudentUser.class))).thenAnswer(inv -> {
+            StudentUser u = inv.getArgument(0);
+            u.setId(20L);
+            return 1;
+        });
+        when(credentialMapper.insert(any(StudentAuthCredential.class))).thenReturn(1);
+        when(authSessionMapper.insert(any(AuthSession.class))).thenReturn(1);
+
+        TokenResponse resp = authService.register("New@Example.edu.cn", "123456", "NewPass123");
+
+        assertNotNull(resp.getToken());
+        verify(emailService).verifyCode("new@example.edu.cn", "123456");
+        verify(smsService, never()).verifyCode(anyString(), anyString());
+        ArgumentCaptor<StudentAuthCredential> captor = ArgumentCaptor.forClass(StudentAuthCredential.class);
+        verify(credentialMapper).insert(captor.capture());
+        assertEquals(20L, captor.getValue().getStudentUserId());
+        assertTrue(encoder.matches("NewPass123", captor.getValue().getPasswordHash()));
+    }
+
+    @Test
+    void registerByPhoneCreatesAccountWithPhoneAndPassword() {
+        when(credentialMapper.selectByPhoneHash(anyString())).thenReturn(null);
+        when(identityMapper.selectByPhoneHmac(anyString())).thenReturn(null);
+        when(encryptionService.encrypt("13800138000")).thenReturn(new String[]{"phone-cipher", "phone-iv"});
+        when(studentMapper.insert(any(StudentUser.class))).thenAnswer(inv -> {
+            StudentUser u = inv.getArgument(0);
+            u.setId(21L);
+            return 1;
+        });
+        when(credentialMapper.insert(any(StudentAuthCredential.class))).thenReturn(1);
+        when(authSessionMapper.insert(any(AuthSession.class))).thenReturn(1);
+
+        TokenResponse resp = authService.register("13800138000", "123456", "NewPass123");
+
+        assertNotNull(resp.getToken());
+        verify(smsService).verifyCode("13800138000", "123456");
+        verify(emailService, never()).verifyCode(anyString(), anyString());
+        ArgumentCaptor<StudentAuthCredential> captor = ArgumentCaptor.forClass(StudentAuthCredential.class);
+        verify(credentialMapper).insert(captor.capture());
+        assertEquals(21L, captor.getValue().getStudentUserId());
+        assertEquals(maskingService.hmacIdentity("phone", "13800138000"), captor.getValue().getPhoneHash());
+        assertTrue(encoder.matches("NewPass123", captor.getValue().getPasswordHash()));
+    }
+
+    @Test
+    void registerRejectsExistingAccountAndWeakPassword() {
+        StudentUser existing = user(7L, "c", "h");
+        when(studentMapper.selectOne(any())).thenReturn(existing);
+        BizException conflict = assertThrows(BizException.class,
+                () -> authService.register("used@example.edu.cn", "123456", "NewPass123"));
+        assertEquals(ErrorCode.CONFLICT, conflict.getCode());
+        verify(emailService, never()).verifyCode(anyString(), anyString());
+
+        BizException weak = assertThrows(BizException.class,
+                () -> authService.register("weak@example.edu.cn", "123456", "12345678"));
+        assertEquals(ErrorCode.BAD_REQUEST, weak.getCode());
+        BizException tooLong = assertThrows(BizException.class,
+                () -> authService.register("long@example.edu.cn", "123456", "a".repeat(73)));
+        assertEquals(ErrorCode.BAD_REQUEST, tooLong.getCode());
+    }
 }

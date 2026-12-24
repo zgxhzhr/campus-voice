@@ -195,6 +195,78 @@ public class AuthService {
         return issueStudentTokens(user);
     }
 
+    /**
+     * 学生注册：手机号或邮箱 + 验证码 + 密码。
+     * 账号已存在（含手机号已绑定到其他账号）返回 409，不自动合并/覆盖；注册成功后直接签发登录会话。
+     * 验证码复用登录验证码通道（/login/code/send），失败计入验证码风控。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public TokenResponse register(String identifier, String code, String password) {
+        ValidationUtil.requireStudentPassword(password);
+        String raw = identifier == null ? "" : identifier.trim();
+        if (raw.isEmpty() || raw.length() > 254) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "手机号或邮箱必填");
+        }
+        ValidationUtil.requireCode(code);
+        String passwordHash = encoder.encode(password);
+        if (MaskingService.looksLikePhone(raw)) {
+            String phone = MaskingService.normalizePhone(raw);
+            ValidationUtil.requirePhone(phone);
+            String phoneHash = maskingService.hmacIdentity("phone", phone);
+            if (findUserByPhoneHash(phoneHash) != null) {
+                throw new BizException(ErrorCode.CONFLICT, "该手机号已注册或已绑定其他账号，请直接登录");
+            }
+            if (riskControlService != null) riskControlService.assertSmsVerifyCodeAllowed();
+            try {
+                smsService.verifyCode(phone, code);
+            } catch (BizException e) {
+                if (riskControlService != null) riskControlService.recordSmsVerifyCodeFail();
+                throw e;
+            }
+            if (findUserByPhoneHash(phoneHash) != null) {
+                throw new BizException(ErrorCode.CONFLICT, "该手机号已注册或已绑定其他账号，请直接登录");
+            }
+            StudentUser user = registerPhoneUser(phone, phoneHash, passwordHash);
+            log.info("注册新学生账号 id={} (phone)", user.getId());
+            return issueStudentTokens(user);
+        }
+        String email = MaskingService.normalizeEmail(raw);
+        ValidationUtil.requireEmail(email);
+        assertEmailAllowed(email);
+        String emailHash = maskingService.hashUnsalted(email);
+        if (studentMapper.selectOne(new LambdaQueryWrapper<StudentUser>()
+                .eq(StudentUser::getEmailHash, emailHash)) != null) {
+            throw new BizException(ErrorCode.CONFLICT, "该邮箱已注册，请直接登录");
+        }
+        if (riskControlService != null) riskControlService.assertVerifyCodeAllowed();
+        try {
+            emailService.verifyCode(email, code);
+        } catch (BizException e) {
+            if (riskControlService != null) riskControlService.recordVerifyCodeFail();
+            throw e;
+        }
+        if (studentMapper.selectOne(new LambdaQueryWrapper<StudentUser>()
+                .eq(StudentUser::getEmailHash, emailHash)) != null) {
+            throw new BizException(ErrorCode.CONFLICT, "该邮箱已注册，请直接登录");
+        }
+        StudentUser user = createAnonymousUser(email);
+        try {
+            studentMapper.insert(user);
+        } catch (DataIntegrityViolationException e) {
+            throw new BizException(ErrorCode.CONFLICT, "该邮箱已注册，请直接登录");
+        }
+        StudentAuthCredential cred = new StudentAuthCredential();
+        cred.setStudentUserId(user.getId());
+        cred.setPasswordHash(passwordHash);
+        try {
+            credentialMapper.insert(cred);
+        } catch (DataIntegrityViolationException e) {
+            throw new BizException(ErrorCode.CONFLICT, "该邮箱已注册，请直接登录");
+        }
+        log.info("注册新学生账号 id={} (email)", user.getId());
+        return issueStudentTokens(user);
+    }
+
     /** 设置/修改登录密码：已有密码时必须核验当前密码；返回最新账号安全信息 */
     @Transactional
     public StudentAccountVO setPassword(Long userId, String oldPassword, String newPassword) {
@@ -587,6 +659,39 @@ public class AuthService {
                 if (winner != null) return winner;
             }
             throw e;
+        }
+        return user;
+    }
+
+    /** 注册专用：手机号必须未被占用，创建学生账号 + 手机号/密码凭证；唯一键冲突返回 409 且不吞异常 */
+    private StudentUser registerPhoneUser(String phone, String phoneHash, String passwordHash) {
+        StudentUser user = new StudentUser();
+        String salt = maskingService.generatePerUserSalt();
+        user.setSalt(salt);
+        user.setAlgoVersion("v2");
+        user.setAnonymousId(maskingService.hashStudentId("phone:" + phone, salt));
+        user.setNicknameHash(maskingService.hashNickname("同学", salt));
+        user.setEmailCipher("");
+        user.setEmailIv("");
+        user.setEmailHash(maskingService.hmacIdentity("phone_slot", phone));
+        user.setEmailVerified(false);
+        user.setTokenVersion(0);
+        try {
+            studentMapper.insert(user);
+        } catch (DataIntegrityViolationException e) {
+            throw new BizException(ErrorCode.CONFLICT, "该手机号已注册或已绑定其他账号，请直接登录");
+        }
+        String[] enc = encryptionService.encrypt(phone);
+        StudentAuthCredential cred = new StudentAuthCredential();
+        cred.setStudentUserId(user.getId());
+        cred.setPhoneHash(phoneHash);
+        cred.setPhoneCipher(enc[0]);
+        cred.setPhoneIv(enc[1]);
+        cred.setPasswordHash(passwordHash);
+        try {
+            credentialMapper.insert(cred);
+        } catch (DataIntegrityViolationException e) {
+            throw new BizException(ErrorCode.CONFLICT, "该手机号已注册或已绑定其他账号，请直接登录");
         }
         return user;
     }

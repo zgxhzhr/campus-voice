@@ -110,7 +110,7 @@ function notifyExpired() {
 /** 登录/验证码/刷新等认证接口本身不参与自动续期，避免密码错误(401)被当作 token 过期覆盖提示 */
 function isAuthRequest(url?: string): boolean {
   if (!url) return false
-  return /\/auth\/(login(\/code(\/send)?|\/password)?|send-code|verify-code|refresh-token)$/.test(url)
+  return /\/auth\/(login(\/code(\/send)?|\/password)?|register|send-code|verify-code|refresh-token)$/.test(url)
 }
 
 /** 同一 realm 的并发 401 只发一次 refresh */
