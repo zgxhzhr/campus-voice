@@ -4,6 +4,11 @@
 mail:
   dev-show-code: ${MAIL_DEV_SHOW_CODE:false}
 
+# 本地开发/内网穿透演示：Vite 代理会保留浏览器的 Origin，穿透域名不固定；
+# 开发 profile 默认放行 Origin（生产 profile 不加载本文件，仍使用 application.yaml 的白名单）。
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:*}
+
 logging:
   level:
     com.campusvoice: DEBUG

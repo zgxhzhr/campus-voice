@@ -14,6 +14,9 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
+      // 允许局域网 / 内网穿透域名访问开发服务（生产环境请使用 Nginx 托管 dist）
+      host: true,
+      allowedHosts: true,
       port: 5173,
       proxy: {
         '/api': { target, changeOrigin: true },

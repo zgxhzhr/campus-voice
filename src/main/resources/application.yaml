@@ -167,6 +167,10 @@ ai:
 cors:
   allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
 
+# ---- 便携包：可选由后端托管前端 dist（为空时由 Vite 开发服务器提供页面）----
+app:
+  web-dist-dir: ${WEB_DIST_DIR:}
+
 # ---- MinIO（可选，缺失时图片功能降级）----
 # 生产建议使用私有 bucket：详情接口返回短时效预签名 GET URL（有效期见 presign-expiry-seconds）
 minio:
